@@ -9,7 +9,7 @@ const SHELL = [
   './', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest',
   'js/main.js', 'js/writer.js', 'js/hf.js', 'js/store.js', 'js/outbox.js', 'js/preview.js', 'js/prompts.js',
   'js/capture/recorder.js', 'js/capture/hwline.js', 'js/capture/qa.js', 'js/capture/view.js',
-  'js/engine/engine.js', 'js/engine/worker.js',
+  'js/engine/engine.js', 'js/engine/worker.js', 'js/engine/kernel.js', 'js/engine/kernel.wasm',
   'js/generate/layout.js', 'js/generate/page-writer.js', 'js/generate/render.js',
   'js/generate/model-store.js', 'js/generate/engine-client.js', 'js/generate/view.js',
   'js/generate/document.js', 'js/generate/pdf.js', 'js/generate/page-view.js', 'js/generate/paint-worker.js', 'js/generate/pen.js',

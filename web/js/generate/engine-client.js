@@ -7,8 +7,55 @@
 //   engine.terminate();
 //
 // `buffer` stays with the caller: the workers read it from one Blob made of a copy.
+//
+// What computes the network ("Rechenkern" in Einstellungen) is chosen here for every
+// engine: setKernel('js' | 'wasm').  Engines start with the choice of the moment and
+// start anew with a changed choice once nothing is asked of them, so a text being
+// written finishes with the kernel it started with.  Where the WebAssembly kernel
+// cannot run, the workers compute in JavaScript and kernelStatus() says why.
+
+import { simdSupported, compileKernel } from '../engine/kernel.js';
 
 function cancelled() { const e = new Error('cancelled'); e.cancelled = true; return e; }
+
+// The choice is kept on the device (localStorage hw.kernel), read before the first engine starts.
+const KERNEL_KEY = 'hw.kernel';
+let kernelChoice = (() => { try { return localStorage.getItem(KERNEL_KEY) === 'wasm' ? 'wasm' : 'js'; } catch (_) { return 'js'; } })();
+const choiceListeners = new Set();
+const piecesBy = { js: 0, wasm: 0 };  // pieces written so far, by what computed them (tests, Technische Werte)
+let lastModel = null;                 // the latest model handed to an engine, for measureSpeed()
+const status = { reason: null };      // from the workers: why 'wasm' was asked for and JavaScript computes
+const statusListeners = new Set();
+
+/** The kernel new engines use; running engines follow once idle. */
+export function setKernel(kind) {
+  kind = kind === 'wasm' ? 'wasm' : 'js';
+  try { localStorage.setItem(KERNEL_KEY, kind); } catch (_) { /* this visit only */ }
+  if (kind === kernelChoice) return;
+  kernelChoice = kind;
+  for (const f of [...choiceListeners]) f();
+}
+export const kernelChoiceNow = () => kernelChoice;
+export const piecesByKernel = () => ({ ...piecesBy });
+
+function noteReady(asked, m) {
+  if (asked !== 'wasm') return;
+  const reason = m.kernel === 'wasm' ? null : (m.reason || 'file');
+  if (reason === status.reason) return;
+  status.reason = reason;
+  for (const f of [...statusListeners]) f();
+}
+
+let probe = null;
+/** Can this device run the WebAssembly kernel?  { ok, reason }: reason 'simd' (none in this
+ *  browser), 'file' (kernel.wasm not loaded), 'model', 'memory' or 'check' (a worker found
+ *  the kernel unfit for the model or computing something else). */
+export async function kernelStatus() {
+  if (!probe) probe = compileKernel().then(() => null, (e) => e.reason || 'file');
+  const reason = (await probe) || status.reason;
+  return { ok: !reason, reason };
+}
+export function onKernelStatus(fn) { statusListeners.add(fn); return () => statusListeners.delete(fn); }
 
 // Copying the 7.6 MB model for every engine on the main thread (slice, then a structured
 // clone) takes 98 ms for four engines on a 4x slowed CPU, a task that stops the page just as
@@ -16,47 +63,82 @@ function cancelled() { const e = new Error('cancelled'); e.cancelled = true; ret
 const blobs = new WeakMap();
 const modelBlob = (buffer) => { let b = blobs.get(buffer); if (!b) { b = new Blob([buffer]); blobs.set(buffer, b); } return b; };
 
-export function createEngine(manifest, buffer, { workerUrl = new URL('../engine/worker.js', import.meta.url) } = {}) {
-  const worker = new Worker(workerUrl, { type: 'module' });
+/**
+ * o.kernel: 'js' | 'wasm' (default: the choice of the moment); o.follow (default true):
+ * start the worker anew when the choice changes and nothing is pending (a pool follows
+ * for all its engines at once instead).
+ */
+export function createEngine(manifest, buffer, { workerUrl = new URL('../engine/worker.js', import.meta.url), kernel, follow = true } = {}) {
+  let worker = null, kind = null;
   const pending = new Map();           // id -> { resolve, reject }
   let nextId = 1;
   let dead = null;
   let readyHandlers = null;
   let onProgress = null;
+  let running = null;                  // what computes in the worker: 'js' | 'wasm'
+  let onBench = null;
 
   const ready = new Promise((resolve, reject) => { readyHandlers = { resolve, reject }; });
   ready.catch(() => {});
+  lastModel = { manifest, buffer };
 
   const failAll = (error) => {
     for (const p of pending.values()) p.reject(error);
     pending.clear();
   };
 
-  worker.onmessage = (event) => {
-    const m = event.data;
-    if (m.type === 'ready') readyHandlers.resolve({ charset: m.charset, xhModel: m.xhModel, gapXh: m.gapXh });
-    else if (m.type === 'progress') { if (onProgress) onProgress(m); }
-    else if (m.type === 'done') {
-      const p = pending.get(m.id);
-      if (p) { pending.delete(m.id); p.resolve(m.result); }
-    } else if (m.type === 'error') {
-      const error = new Error(m.message || 'engine error');
-      if (m.id !== undefined && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); p.reject(error); }
-      else { dead = error; readyHandlers.reject(error); failAll(error); }     // the model did not load: this engine is no use
-    }
-  };
-  worker.onerror = (event) => {
-    dead = new Error((event && event.message) || 'worker failed');
-    readyHandlers.reject(dead);
-    failAll(dead);
+  const start = () => {
+    kind = kernel || kernelChoice;
+    running = null;
+    const w = worker = new Worker(workerUrl, { type: 'module' });
+    const asked = kind;
+    w.onmessage = (event) => {
+      const m = event.data;
+      if (m.type === 'ready') {
+        running = m.kernel;
+        noteReady(asked, m);
+        readyHandlers.resolve({ charset: m.charset, xhModel: m.xhModel, gapXh: m.gapXh });
+      } else if (m.type === 'progress') { if (onProgress) onProgress(m); }
+      else if (m.type === 'done') {
+        const p = pending.get(m.id);
+        if (p) { pending.delete(m.id); piecesBy[running || 'js']++; p.resolve(m.result); }
+        later();
+      } else if (m.type === 'bench') { if (onBench) onBench(m); }
+      else if (m.type === 'error') {
+        const error = new Error(m.message || 'engine error');
+        if (m.id !== undefined && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); p.reject(error); later(); }
+        else { dead = error; readyHandlers.reject(error); failAll(error); }     // the model did not load: this engine is no use
+      }
+    };
+    w.onerror = (event) => {
+      dead = new Error((event && event.message) || 'worker failed');
+      readyHandlers.reject(dead);
+      failAll(dead);
+    };
+    w.postMessage({ type: 'load', manifest, model: modelBlob(buffer), kernel: kind });
   };
 
-  worker.postMessage({ type: 'load', manifest, model: modelBlob(buffer) });
+  // A changed choice takes effect when nothing is pending, checked a task later: a
+  // writer asks for its next piece right after the last one is done (page-writer.js,
+  // page-view.js: writeChecked), and that piece still belongs to the text before.
+  let timer = 0;
+  const renew = () => {
+    timer = 0;
+    if (dead || pending.size || kind === (kernel || kernelChoice) || !worker) return;
+    worker.terminate();
+    start();
+  };
+  function later() { if (follow && !timer && !pending.size && kind !== (kernel || kernelChoice)) timer = setTimeout(renew); }
+  if (follow) choiceListeners.add(later);
+
+  start();
 
   return {
     ready,
     /** The worker crashed or could not load the model; every writePiece() fails. */
     get failed() { return !!dead; },
+    /** What computes: 'js' | 'wasm' (null until the worker is ready). */
+    get kernel() { return running; },
     set onProgress(fn) { onProgress = fn; },
     writePiece({ text, bias, seed, tries }) {
       if (dead) return Promise.reject(dead);
@@ -66,15 +148,40 @@ export function createEngine(manifest, buffer, { workerUrl = new URL('../engine/
         worker.postMessage({ type: 'write', id, text, bias, seed, tries });
       });
     },
+    /** "Tempo messen" (worker.js: bench): { js, wasm } steps a second. */
+    bench() {
+      if (dead) return Promise.reject(dead);
+      return new Promise((resolve, reject) => {
+        onBench = (m) => resolve({ js: m.js, wasm: m.wasm });
+        ready.then(() => worker.postMessage({ type: 'bench' }), reject);
+      });
+    },
     cancel() {
       worker.postMessage({ type: 'cancel' });
       failAll(cancelled());
     },
     terminate() {
+      choiceListeners.delete(later);
+      clearTimeout(timer);
       worker.terminate();
       failAll(cancelled());
     },
   };
+}
+
+/**
+ * "Tempo messen": the same fixed steps with both kernels, in a worker of its own with the
+ * model last handed to an engine.  { js, wasm, reason }: steps a second (wasm null and a
+ * reason where the kernel cannot run); null without a model.
+ */
+export async function measureSpeed(o = {}) {
+  if (!lastModel) return null;
+  const e = createEngine(lastModel.manifest, lastModel.buffer, { ...o, kernel: 'wasm', follow: false });
+  try {
+    await e.ready;
+    const r = await e.bench();
+    return { ...r, reason: r.wasm === null ? (await kernelStatus()).reason || status.reason || 'file' : null };
+  } finally { e.terminate(); }
 }
 
 /** How many engines a device can spare for writing pages: one core stays with the
@@ -102,7 +209,9 @@ export function poolSize(nav = typeof navigator !== 'undefined' ? navigator : {}
  */
 export function createEnginePool(manifest, buffer, size = poolSize(), o = {}) {
   const make = o.createEngine || createEngine;
-  const engines = Array.from({ length: Math.max(1, size) }, () => make(manifest, buffer, o));
+  let kind = kernelChoice;
+  const opts = () => ({ ...o, kernel: kind, follow: false });
+  const engines = Array.from({ length: Math.max(1, size) }, () => make(manifest, buffer, opts()));
   const busy = new Set();
   let queue = [];          // { job, resolve, reject, tried }
   let renewals = 0;
@@ -113,9 +222,21 @@ export function createEnginePool(manifest, buffer, size = poolSize(), o = {}) {
     const k = engines.indexOf(e);
     if (k < 0) return;
     e.terminate();
-    if (renewals < engines.length + 1) { renewals++; engines[k] = make(manifest, buffer, o); engines[k].ready.catch(() => {}); }
+    if (renewals < engines.length + 1) { renewals++; engines[k] = make(manifest, buffer, opts()); engines[k].ready.catch(() => {}); }
     else engines.splice(k, 1);
   };
+
+  // A changed choice: all engines anew, once no piece is queued or running for a whole task
+  // (see createEngine: renew).  Their model is read again: 0.3 s on a server core.
+  let timer = 0;
+  const renew = () => {
+    timer = 0;
+    if (busy.size || queue.length || kind === kernelChoice) return;
+    kind = kernelChoice;
+    for (let k = 0; k < engines.length; k++) { engines[k].terminate(); engines[k] = make(manifest, buffer, opts()); engines[k].ready.catch(() => {}); }
+  };
+  const later = () => { if (!timer && kind !== kernelChoice && !busy.size && !queue.length) timer = setTimeout(renew); };
+  choiceListeners.add(later);
 
   const pump = () => {
     if (!engines.length) {
@@ -133,7 +254,7 @@ export function createEnginePool(manifest, buffer, size = poolSize(), o = {}) {
         if (e.failed) replace(e);
         if (item.tried) item.reject(error);
         else { item.tried = true; queue.unshift(item); }
-      }).finally(() => { busy.delete(e); pump(); });
+      }).finally(() => { busy.delete(e); pump(); later(); });
     }
   };
 
@@ -156,6 +277,8 @@ export function createEnginePool(manifest, buffer, size = poolSize(), o = {}) {
     },
     terminate() {
       this.cancel();
+      choiceListeners.delete(later);
+      clearTimeout(timer);
       for (const e of engines) e.terminate();
     },
   };

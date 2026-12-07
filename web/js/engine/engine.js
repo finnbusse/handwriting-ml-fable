@@ -5,6 +5,10 @@
 // finished sample).  tests/engine/engine.test.mjs checks it number by number
 // against reference results produced in Python.
 //
+// The network arithmetic of a step (three layers, the window, the mixture head
+// before its activations) can come from a second kernel (kernel.js: WebAssembly);
+// everything that decides (sampling, stopping, judging) stays here, the same for both.
+//
 // No dependencies, works in a page, a Web Worker and Node.
 
 export const SENTINEL_FALLBACK = '  ';
@@ -120,6 +124,7 @@ export class HandwritingModel {
     let i = 1;
     for (const ch of this.charset) this.index.set(ch, i++);
     if (i !== this.V) throw new Error('charset does not match the alphabet size');
+    this.kernel = null;          // kernel.js: loadKernel(); null computes in JavaScript
   }
 
   /** Map text onto characters the model knows (hw/charset.py: Charset.normalize). */
@@ -154,10 +159,11 @@ export class HandwritingModel {
     return [...text].map((ch) => this.index.get(ch) ?? 0);
   }
 
-  /** Start writing `text` (already a single piece, see layout.js for pages). */
-  begin(text, { bias = 0.8 } = {}) {
+  /** Start writing `text` (already a single piece, see layout.js for pages).
+   *  kernel: null forces JavaScript.  One run at a time per kernel. */
+  begin(text, { bias = 0.8, kernel = this.kernel } = {}) {
     const norm = this.normalize(text);
-    return new Run(this, text, norm, this.encode(norm + this.sentinel), [...this.sentinel].length, bias);
+    return new Run(this, text, norm, this.encode(norm + this.sentinel), [...this.sentinel].length, bias, kernel);
   }
 }
 
@@ -176,23 +182,29 @@ export function createNormalizer(charset) {
 }
 
 export class Run {
-  constructor(model, text, norm, tokens, nTail, bias) {
-    const { H, K, V } = model;
+  constructor(model, text, norm, tokens, nTail, bias, kernel = null) {
+    const { H, K, V, M } = model;
     this.model = model; this.text = text; this.norm = norm; this.tokens = tokens;
     this.U = tokens.length; this.nTail = nTail; this.bias = bias;
-    this.h1 = new Float32Array(H); this.c1 = new Float32Array(H);
-    this.h2 = new Float32Array(H); this.c2 = new Float32Array(H);
-    this.h3 = new Float32Array(H); this.c3 = new Float32Array(H);
-    this.kappa = new Float32Array(K);
-    this.win = new Float32Array(V);
-    this.phi = new Float32Array(this.U);
+    this.kernel = kernel && kernel.fits(this.U) ? kernel : null;
+    if (this.kernel) this.kernel.start(this);       // h, c, kappa, phi, head: views of the kernel's memory
+    else {
+      this.h1 = new Float32Array(H); this.c1 = new Float32Array(H);
+      this.h2 = new Float32Array(H); this.c2 = new Float32Array(H);
+      this.h3 = new Float32Array(H); this.c3 = new Float32Array(H);
+      this.kappa = new Float32Array(K);
+      this.win = new Float32Array(V);
+      this.phi = new Float32Array(this.U);
+      this.z = new Float32Array(4 * H);
+      this.tmpK = new Float32Array(K);
+      this.alpha = new Float32Array(K); this.beta = new Float32Array(K);
+      this.hcat = new Float32Array(3 * H);
+      this.head = new Float32Array(6 * M + 1);    // [pi logits | mu | sd | ro | eos logit]
+    }
     this.peak = new Float32Array(this.U);
-    this.z = new Float32Array(4 * H);
-    this.tmpK = new Float32Array(K);
-    this.alpha = new Float32Array(K); this.beta = new Float32Array(K);
-    this.hcat = new Float32Array(3 * H);
-    this.mix = { pi: new Float64Array(model.M), mu: new Float32Array(2 * model.M),
-                 sd: new Float32Array(2 * model.M), ro: new Float32Array(model.M), eos: new Float32Array(1) };
+    const hd = this.head;
+    this.mix = { pi: new Float64Array(M), logit: hd.subarray(0, M), mu: hd.subarray(M, 3 * M),
+                 sd: hd.subarray(3 * M, 5 * M), ro: hd.subarray(5 * M, 6 * M), eos: hd.subarray(6 * M, 6 * M + 1) };
     this.x = [0, 0, 0];
     this.offsets = [];           // flat: dx, dy, eos (normalised units)
     this.whereAt = [];          // per point: the character the window sat on
@@ -230,10 +242,9 @@ export class Run {
     }
   }
 
-  /** One point.  Draws: uComp, uEos uniform in [0,1); n1, n2 standard normal.
-   *  Returns [dx, dy, eos] in normalised units (also appended to this.offsets). */
-  step(uComp, n1, n2, uEos) {
-    if (this.done) return null;
+  /** The network for one step in JavaScript: the three layers and the window (this.phi,
+   *  the window vector, this.kappa) and the head before its activations (this.head). */
+  _forward() {
     const m = this.model, w = m.w, { H, K, M, V } = m, U = this.U, x = this.x, z = this.z;
 
     // layer 1: input [x, window], recurrent h1
@@ -252,15 +263,12 @@ export class Run {
     linear(this.tmpK, w['window.k.weight'], w['window.k.bias'], this.h1, K, H);
     for (let k = 0; k < K; k++) this.kappa[k] += Math.exp(this.tmpK[k]);
     this.win.fill(0);
-    let where = 0, best = -Infinity;
     for (let u = 0; u < U; u++) {
       let s = 0;
       for (let k = 0; k < K; k++) { const d = this.kappa[k] - u; s += this.alpha[k] * Math.exp(-this.beta[k] * d * d); }
       const v = Math.fround(s);
       this.phi[u] = v;
       this.win[this.tokens[u]] += v;
-      if (v > best) { best = v; where = u; }
-      if (v > this.peak[u]) this.peak[u] = v;
     }
 
     // layer 2: input [x, h1, window], recurrent h2
@@ -281,22 +289,38 @@ export class Run {
     this._rows(W, 3 + H + V, this.h3, H, false);
     this._cell(W, 'lstm3', this.h3, this.c3);
 
-    // mixture density output
-    const hc = this.hcat;
+    // mixture density output, before the activations
+    const hc = this.hcat, mx = this.mix;
     hc.set(this.h1, 0); hc.set(this.h2, H); hc.set(this.h3, 2 * H);
+    linear(mx.logit, w['mixture.pi.weight'], w['mixture.pi.bias'], hc, M, 3 * H);
+    linear(mx.mu, w['mixture.mu.weight'], w['mixture.mu.bias'], hc, 2 * M, 3 * H);
+    linear(mx.sd, w['mixture.sd.weight'], w['mixture.sd.bias'], hc, 2 * M, 3 * H);
+    linear(mx.ro, w['mixture.ro.weight'], w['mixture.ro.bias'], hc, M, 3 * H);
+    linear(mx.eos, w['mixture.eos.weight'], w['mixture.eos.bias'], hc, 1, 3 * H);
+  }
+
+  /** One point.  Draws: uComp, uEos uniform in [0,1); n1, n2 standard normal.
+   *  Returns [dx, dy, eos] in normalised units (also appended to this.offsets). */
+  step(uComp, n1, n2, uEos) {
+    if (this.done) return null;
+    const { M } = this.model, U = this.U, x = this.x;
+    if (this.kernel) this.kernel.forward(this); else this._forward();
+
+    let where = 0, best = -Infinity;
+    for (let u = 0; u < U; u++) {
+      const v = this.phi[u];
+      if (v > best) { best = v; where = u; }
+      if (v > this.peak[u]) this.peak[u] = v;
+    }
+
     const mx = this.mix, bias = this.bias;
-    linear(mx.ro, w['mixture.pi.weight'], w['mixture.pi.bias'], hc, M, 3 * H);   // pi logits (borrow ro)
     let top = -Infinity;
-    for (let j = 0; j < M; j++) { mx.pi[j] = mx.ro[j] * (1 + bias); if (mx.pi[j] > top) top = mx.pi[j]; }
+    for (let j = 0; j < M; j++) { mx.pi[j] = mx.logit[j] * (1 + bias); if (mx.pi[j] > top) top = mx.pi[j]; }
     let sum = 0;
     for (let j = 0; j < M; j++) { mx.pi[j] = Math.exp(mx.pi[j] - top); sum += mx.pi[j]; }
     let comp = M - 1, cum = 0;
     for (let j = 0; j < M; j++) { mx.pi[j] /= sum; }
     for (let j = 0; j < M; j++) { cum += mx.pi[j]; if (cum > uComp) { comp = j; break; } }
-    linear(mx.mu, w['mixture.mu.weight'], w['mixture.mu.bias'], hc, 2 * M, 3 * H);
-    linear(mx.sd, w['mixture.sd.weight'], w['mixture.sd.bias'], hc, 2 * M, 3 * H);
-    linear(mx.ro, w['mixture.ro.weight'], w['mixture.ro.bias'], hc, M, 3 * H);
-    linear(mx.eos, w['mixture.eos.weight'], w['mixture.eos.bias'], hc, 1, 3 * H);
     const rho = Math.tanh(mx.ro[comp]);
     const sd1 = Math.exp(mx.sd[comp] - bias), sd2 = Math.exp(mx.sd[comp + M] - bias);
     const dx = mx.mu[comp] + sd1 * n1;

@@ -39,7 +39,7 @@ web/
   js/capture/view.js        the Erfassen screen
   js/generate/…             the Schreiben screen
   js/training/…             the Training screen (status from the model repo, runs on GitHub Actions via .github/workflows/retrain.yml; hw/progress.py has the format)
-  js/engine/…               the network in JavaScript
+  js/engine/…               the network: JavaScript, or WebAssembly with SIMD (2.6)
   prompts/de-core.json      what the writer is asked to write
   model/                    model.json + model.bin (not in git; fetched from the model repo)
 ```
@@ -491,7 +491,8 @@ reloaded.
 
 - Workers: `engine-client.js: createEnginePool`, hardwareConcurrency − 1, at
   most 4, 2 with deviceMemory ≤ 4 and 1 with ≤ 2; each worker holds its own
-  copy of the model, read on its own thread from one Blob of `model.bin`.
+  copy of the model, read on its own thread from one Blob of `model.bin` (with
+  Rechenkern Schnell also the kernel's 14.8 MB, 2.6).
   Pieces are handed out in text order (the pen writes in that order, so the
   engines work ahead of it); piece i always gets
   `pieceSeed(seed, i, version)`, so one worker and several write identical pages
@@ -917,6 +918,71 @@ seeds, positions and PDF bytes as its text (tested).
 `js/engine/` loads `model.json` + `model.bin` (see `hw/export.py`) and
 reproduces `hw.model.SynthesisNetwork.sample` exactly. Reference vectors for a
 numerical comparison come from `scripts/make_engine_fixture.py`.
+
+Two kernels compute the network step of `engine.js: Run`: JavaScript
+(`Run._forward`, "Bisher", the default) and WebAssembly with SIMD (`kernel.js`
++ `kernel.wasm`, "Schnell"). A kernel computes the three layers, the window and
+the head before its activations; everything that decides stays in one place for
+both: the random numbers, the softmax and the draw of the component, the pen
+offsets, the stop rule (`Run.step`), trimming and judging (`Run.finish`,
+`layout.js: judgePiece`), the attempts (`worker.js`), the retries and the layout
+(`page-view.js`, `document.js`).
+
+- `kernel.wasm` (10 KB) is built by `tools/wasm-kernel/build.sh` from
+  `hwsyn_kernel.c` with the system clang (wasm32, `-msimd128`, no libc), float32
+  weights, and committed (the app has no build step);
+  `tests/engine/kernel-build.test.mjs` rebuilds it and compares the bytes. The
+  kernel is C rather than Rust because both reach WebAssembly through the same LLVM
+  back end, so the language changes nothing that can be measured.
+- No files of its own for a model: at load the worker repacks the weights it has
+  just decoded into the kernel's memory (14.8 MB per worker, on top of the
+  JavaScript weights, which stay for the self-check, "Tempo messen" and the
+  fallback). Any alphabet of up to 256 characters; a model with another network
+  size (not 400 / 10 / 20) is computed in JavaScript. A text of more than 512
+  characters (never: pieces are at most 22) too.
+- Self-check at load (`kernel.js: checkKernel`): 12 steps of a fixed text with both
+  kernels and the same draws; the pen offsets must agree to 1e-3 (they agree to
+  3.6e-6 on the test model, 1.6e-6 on a trained one). Where it fails, or WebAssembly
+  SIMD is missing, or `kernel.wasm` cannot be fetched or compiled, the worker
+  computes in JavaScript and says why (`simd`, `file`, `model`, `memory`, `check`).
+- One run at a time per kernel: it holds the run's state (h, c, kappa, the window)
+  in its own memory and the run's arrays are views of it; a run whose kernel has
+  started another one throws instead of computing nonsense.
+- Equality (`tests/engine/engine.test.mjs --kernel`, `kernel.test.mjs`): the kernel
+  passes the reference checks of the JavaScript engine with the same tolerances;
+  kappa, which runs into the hundreds for components far off the text, is compared
+  relative to its size above 1 for both (float32 steps there are 3e-5; absolute, the
+  kernel is off by 3.1e-4 at a kappa of 618 against 1.1e-4 for JavaScript). On the
+  trained model at bias 1 the JavaScript engine itself parts from the reference in
+  one of 29 pieces (a rounding flip; the kernel does not). Free-running, 330 pieces
+  of the prompts at bias 0.8 and 330 at bias 0 with the app's attempts and fixed
+  seeds: all 660 the same with both kernels, point for point to 0.04 model units
+  (a letter is about 100), the same number of points, pen lifts, attempts, flags,
+  dots and size estimates; no random choice flipped by rounding in 254 000 steps.
+- Speed (a shared 4-core server; the README of `tools/wasm-kernel` has the tables):
+  steps a second in one Chromium worker JavaScript 182–194, the kernel 1 294–1 953;
+  four workers at once 89–92 and 873–1 006 each (7 to 11 times). In the app (Seite,
+  3 workers) the example of Formatierung took 29–50 s with Bisher and 3.3–6.9 s with
+  Schnell, a page of plain text (76 pieces) 95–282 s and 9.5–31 s; the pen started
+  after 12–49 s and 2.3–5.8 s.
+  int16 weights would be 1.8 times faster again but part from the reference in 1 to
+  3 of 18 to 29 pieces per fixture; not used.
+
+**Rechenkern** (Einstellungen, between Zum Testen and Technische Werte): "Bisher
+(JavaScript)" and "Schnell (WebAssembly)", kept on the device (`localStorage
+hw.kernel`, read by `engine-client.js` before the first engine starts). Where
+Schnell cannot run it is shown as not available with the reason ("dieser Browser
+kann kein WebAssembly SIMD", "die Datei lässt sich nicht laden", "passt nicht zu
+diesem Modell", "zu wenig Speicher", "die Selbstprüfung ist fehlgeschlagen") and
+the app writes with JavaScript. The choice lives in the engine client: engines
+and pools start their workers with it and, after a change, start them anew once
+no piece is queued or running for a whole task (the model is read again), so a
+text being written finishes with the kernel it started with. **Tempo messen**
+runs, in a worker of its own with the loaded model, a fixed piece and seed with
+both kernels in turns (40 steps each to warm up, then 4 × 100) and shows
+"Bisher 176 · Schnell 1 523 Schritte/s (8,7-mal)"; about 3 s on a server core.
+Technische Werte show the choice and how many pieces each kernel wrote.
+`kernel.js` and `kernel.wasm` are in the service worker's shell (offline tested).
 
 ## 3. Python package `hw`
 

@@ -366,6 +366,11 @@ input[role="switch"]:checked::after { transform: translateX(24px); }
 .choice[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .choice .ic { color: var(--accent); }
 .wr-actions { margin-top: 14px; }
+.choice:disabled { cursor: default; color: var(--muted); }
+#kn-list { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.kn-note { margin-top: 10px; }
+.kn-speed { margin-top: 16px; }
+.kn-speed > p { font-variant-numeric: tabular-nums; }
 .wr-form { margin-top: 16px; max-width: 420px; }
 
 /* ---------- dialogs ---------- */

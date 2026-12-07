@@ -474,6 +474,19 @@
         </label>
       </section>
 
+      <section class="group" aria-labelledby="g-kernel">
+        <h2 id="g-kernel">Rechenkern</h2>
+        <div class="choices" id="kn-list" role="radiogroup" aria-label="Rechenkern">
+          <button class="choice" type="button" role="radio" aria-checked="true" data-kernel="js"><span>Bisher (JavaScript)</span></button>
+          <button class="choice" type="button" role="radio" aria-checked="false" data-kernel="wasm"><span>Schnell (WebAssembly)</span></button>
+        </div>
+        <p class="muted kn-note" id="kn-note" hidden></p>
+        <div class="row kn-speed">
+          <p class="muted" id="kn-speed" aria-live="polite">Vergleicht beide auf diesem Gerät. Dauert ein paar Sekunden.</p>
+          <div class="row-actions"><button class="btn" id="kn-measure" type="button">Tempo messen</button></div>
+        </div>
+      </section>
+
       <section class="group" aria-labelledby="g-diag">
         <h2 id="g-diag">Technische Werte</h2>
         <p class="muted">Falls etwas nicht stimmt, lies diese Werte bitte vor.</p>

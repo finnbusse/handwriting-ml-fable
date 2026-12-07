@@ -70,7 +70,7 @@ static float st[STATE_N] __attribute__((aligned(16)));
 #define kappa (st + 6 * H)
 #define wv (st + 6 * H + KP)
 static float z[G] __attribute__((aligned(16)));
-static float out[NOUT + 3], phi[UMAX];
+static float out[NOUT + 3], y[NOUT + 3], phi[UMAX];   // y: the head before its activations (the app samples from it)
 static int32_t text[UMAX];
 static int U;
 static uint32_t info[32];
@@ -223,7 +223,7 @@ EXPORT(hw_reset) void hw_reset(void) { for (int i = 0; i < STATE_N; i++) st[i] =
 // text codes are written by JS into text[]; keep != 0 keeps the recurrent state (text extended after priming)
 EXPORT(hw_set_text) void hw_set_text(int u, int keep) { U = u > UMAX ? UMAX : u; if (!keep) hw_reset(); }
 
-// returns a uint32 table: [WQ, V, R1,R2,R3, D1,D2,D3, S1,S2,S3, B1,B2,B3, P1,P2,P3, WW,WB, WM,BM, text,out,phi,kappa, state, UMAX, STATE_N]
+// returns a uint32 table: [WQ, V, R1,R2,R3, D1,D2,D3, S1,S2,S3, B1,B2,B3, P1,P2,P3, WW,WB, WM,BM, text,out,phi,kappa, state, UMAX, STATE_N, y]
 EXPORT(hw_init) uint32_t* hw_init(int v) {
   if (v < 1 || v > VMAX) return 0;
   V = v;
@@ -233,14 +233,15 @@ EXPORT(hw_init) uint32_t* hw_init(int v) {
   uint32_t t[] = {WQ, (uint32_t)V, (uint32_t)R1, (uint32_t)R2, (uint32_t)R3, (uint32_t)D1, (uint32_t)D2, (uint32_t)D3,
                   (uint32_t)S1, (uint32_t)S2, (uint32_t)S3, (uint32_t)B1, (uint32_t)B2, (uint32_t)B3,
                   (uint32_t)P1, (uint32_t)P2, (uint32_t)P3, (uint32_t)WW, (uint32_t)WB, (uint32_t)WM, (uint32_t)BM,
-                  (uint32_t)text, (uint32_t)out, (uint32_t)phi, (uint32_t)kappa, (uint32_t)st, UMAX, STATE_N};
+                  (uint32_t)text, (uint32_t)out, (uint32_t)phi, (uint32_t)kappa, (uint32_t)st, UMAX, STATE_N, (uint32_t)y};
   for (unsigned i = 0; i < sizeof(t) / 4; i++) info[i] = t[i];
   hw_reset();
   return info;
 }
 
 // One generation step. Input: previous point (normalised dx, dy, pen-up) and the sampling bias.
-// Output buffer: [pi(20) softmaxed | mu1(20) mu2(20) | sd1(20) sd2(20) | rho(20) | eos], phi[0..U)
+// Output buffer: [pi(20) softmaxed | mu1(20) mu2(20) | sd1(20) sd2(20) | rho(20) | eos], phi[0..U);
+// y holds the same before the activations and the bias: [pi logits | mu | sd | ro | eos logit]
 EXPORT(hw_step) void hw_step(float x0, float x1, float x2, float bias) {
   // ---- LSTM 1 (window vector of the previous step)
   copy(z, B1, G);
@@ -278,12 +279,11 @@ EXPORT(hw_step) void hw_step(float x0, float x1, float x2, float bias) {
   dense(D3, S3, hh + H, 2 * H);
   gates(c3, hh + 2 * H, P3);
   // ---- mixture head on [h1 | h2 | h3]
-  float y[NOUT + 3];
   for (int r = 0; r < NOUT; r++) y[r] = dot(WM + r * 3 * H, hh, 3 * H) + BM[r];
   y[NOUT] = y[NOUT + 1] = y[NOUT + 2] = 0;
-  float mx = -1e30f, b1 = 1.0f + bias, sum = 0;
-  for (int k = 0; k < M; k++) { y[k] *= b1; if (y[k] > mx) mx = y[k]; }
-  for (int k = 0; k < M; k += 4) ST(out + k, exp_ps(SUB(LD(y + k), F4(mx))));
+  float mx = -1e30f, b1 = 1.0f + bias, sum = 0, yb[M];
+  for (int k = 0; k < M; k++) { yb[k] = y[k] * b1; if (yb[k] > mx) mx = yb[k]; }
+  for (int k = 0; k < M; k += 4) ST(out + k, exp_ps(SUB(LD(yb + k), F4(mx))));
   for (int k = 0; k < M; k++) sum += out[k];
   float inv = 1.0f / sum;
   for (int k = 0; k < M; k++) out[k] *= inv;

@@ -1,12 +1,15 @@
 // Checks web/js/engine/engine.js against the Python reference.
 //   python scripts/make_engine_fixture.py <checkpoint> tests/engine/fixtures
-//   node tests/engine/engine.test.mjs
+//   node tests/engine/engine.test.mjs [--kernel] [fixture dir]
+// --kernel: the same checks with the network step in WebAssembly (engine/kernel.js).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HandwritingModel, makeRandom, writePiece, skippedChars, MIN_STEPS_PER_CHAR } from '../../web/js/engine/engine.js';
+import { loadKernel, KERNEL_URL } from '../../web/js/engine/kernel.js';
 
-const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
+const args = process.argv.slice(2), useKernel = args.includes('--kernel');
+const dir = args.find((a) => !a.startsWith('--')) || path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 if (!fs.existsSync(path.join(dir, 'fixture.json'))) {
   console.log('SKIP: no fixtures (run scripts/make_engine_fixture.py first)');
   process.exit(0);
@@ -15,10 +18,14 @@ const fixture = JSON.parse(fs.readFileSync(path.join(dir, 'fixture.json'), 'utf8
 const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'model.json'), 'utf8'));
 const bin = fs.readFileSync(path.join(dir, 'model.bin'));
 const model = new HandwritingModel(manifest, bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.byteLength));
+if (useKernel) model.kernel = await loadKernel(model, fs.readFileSync(KERNEL_URL));
 
 let failures = 0;
 const check = (ok, msg) => { if (!ok) { failures++; console.log('FAIL', msg); } };
 const maxDiff = (a, b) => { let m = 0; for (let i = 0; i < Math.min(a.length, b.length); i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
+// kappa (the window's position) runs into the hundreds for components far off the text,
+// where one float32 step is 3e-5: compared relative to its size above 1.
+const maxDiffRel = (a, b) => { let m = 0; for (let i = 0; i < Math.min(a.length, b.length); i++) m = Math.max(m, Math.abs(a[i] - b[i]) / Math.max(1, Math.abs(b[i]))); return m; };
 
 // 1. text normalisation and encoding
 for (const c of fixture.normalize) {
@@ -45,7 +52,7 @@ for (const s of all) {
     worst = Math.max(worst, d);
     if (t < (s.trace?.length ?? 0)) {
       const tr = s.trace[t];
-      worstTrace = Math.max(worstTrace, maxDiff(run.phi, tr.phi), maxDiff(run.kappa, tr.kappa), maxDiff(run.mix.pi, tr.pi),
+      worstTrace = Math.max(worstTrace, maxDiff(run.phi, tr.phi), maxDiffRel(run.kappa, tr.kappa), maxDiff(run.mix.pi, tr.pi),
         maxDiff(run.h1.subarray(0, 8), tr.h1_head), maxDiff(run.h3.subarray(0, 8), tr.h3_head), Math.abs(run.last.pEos - tr.p_eos));
       check(run.last.component === tr.component, `component at step ${t} of ${JSON.stringify(s.text)}`);
     }
@@ -82,6 +89,6 @@ check(worstTrace < 2e-4, `internal quantities of the first steps differ by ${wor
 const free = writePiece(model, 'Guten Morgen!', { bias: 0.8, random: makeRandom(7) });
 check(free.count > 50 && free.finished, `free run: ${free.count} points, finished=${free.finished}`);
 
-console.log(JSON.stringify({ pieces: all.length, short_pieces: short.length, skip_cases: (fixture.skip ?? []).length, steps, max_offset_diff: +worst.toExponential(2), max_trace_diff: +worstTrace.toExponential(2),
+console.log(JSON.stringify({ kernel: useKernel ? 'wasm' : 'js', pieces: all.length, short_pieces: short.length, skip_cases: (fixture.skip ?? []).length, steps, max_offset_diff: +worst.toExponential(2), max_trace_diff: +worstTrace.toExponential(2),
   steps_per_second: Math.round(steps / (ms / 1000)), free_run_points: free.count, failures }));
 process.exit(failures ? 1 : 0);

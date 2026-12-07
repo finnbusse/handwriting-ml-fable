@@ -52,6 +52,8 @@ async function newApp(browser, server, opts = {}) {
     return route.abort('connectionrefused');
   });
   if (opts.routes) await opts.routes(ctx);      // more mocked hosts, set up before the page loads
+  // HW_KERNEL=wasm: every test runs with "Rechenkern: Schnell" chosen (as kept from an earlier visit)
+  if (process.env.HW_KERNEL) await ctx.addInitScript(`if (!localStorage.getItem('hw.kernel')) localStorage.setItem('hw.kernel', ${JSON.stringify(process.env.HW_KERNEL)});`);
   if (opts.init) await ctx.addInitScript(opts.init);
   if (opts.signedIn) {
     await ctx.addInitScript(([token, name]) => {

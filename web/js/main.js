@@ -8,6 +8,7 @@ import { makeWriter } from './writer.js';
 import { capabilities } from './capture/recorder.js';
 import { createCaptureView } from './capture/view.js';
 import { createGenerateView } from './generate/view.js';
+import { setKernel, kernelChoiceNow, kernelStatus, onKernelStatus, measureSpeed, piecesByKernel } from './generate/engine-client.js';
 import { createTrainingView } from './training/view.js';
 import { createGitHub } from './training/github.js';
 import { createGitHubSettings } from './training/github-settings.js';
@@ -385,6 +386,10 @@ async function renderDiagnostics() {
     ['Speicher belegt', est ? `${(est.usage / 1e6).toFixed(1).replace('.', ',')} MB` : 'unbekannt'],
     ['Zeilen auf dem Gerät', String(all.length)],
     ['Offline-Modus', app.swState],
+    ['Rechenkern', (() => {
+      const n = piecesByKernel();
+      return `${kernelChoiceNow() === 'wasm' ? 'Schnell' : 'Bisher'} gewählt, geschrieben: ${n.js} Stücke mit Bisher, ${n.wasm} mit Schnell`;
+    })()],
     ['Satz', `${app.prompts.set}${app.prompts.fallback ? ' (eingebaute Liste)' : ''}`],
     ['Version', CFG.version],
     ['Browser', navigator.userAgent],
@@ -398,10 +403,57 @@ async function renderDiagnostics() {
   }
 }
 
+// "Rechenkern": what computes the network (engine-client.js keeps the choice).
+const KERNEL_WHY = {
+  simd: 'dieser Browser kann kein WebAssembly SIMD', file: 'die Datei lässt sich nicht laden',
+  model: 'passt nicht zu diesem Modell', memory: 'zu wenig Speicher', check: 'die Selbstprüfung ist fehlgeschlagen',
+};
+
+async function renderKernel() {
+  const st = await kernelStatus();
+  const use = st.ok ? kernelChoiceNow() : 'js';
+  for (const b of $('kn-list').querySelectorAll('[data-kernel]')) {
+    const on = b.dataset.kernel === use;
+    b.setAttribute('aria-checked', String(on));
+    b.disabled = b.dataset.kernel === 'wasm' && !st.ok;
+    const ic = b.querySelector('.ic');
+    if (on && !ic) b.insertAdjacentHTML('beforeend', '<svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>');
+    if (!on && ic) ic.remove();
+  }
+  $('kn-note').hidden = st.ok;
+  $('kn-note').textContent = st.ok ? '' : `Schnell ist auf diesem Gerät nicht verfügbar: ${KERNEL_WHY[st.reason] || KERNEL_WHY.file}.`;
+}
+
+function wireKernel() {
+  $('kn-list').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-kernel]');
+    if (!b || b.disabled) return;
+    setKernel(b.dataset.kernel);
+    renderKernel();
+  });
+  onKernelStatus(() => { if (app.route === 'einstellungen') renderKernel(); });
+  const num = (v) => String(v).replace(/\B(?=(\d{3})+$)/g, '\u202f');
+  $('kn-measure').addEventListener('click', async () => {
+    const out = $('kn-speed'), b = $('kn-measure');
+    b.disabled = true;
+    out.textContent = 'Misst …';
+    try {
+      const r = await measureSpeed();
+      if (!r) out.textContent = 'Zuerst ein Modell laden, unter Schreiben.';
+      else if (!r.wasm) out.textContent = `Bisher ${num(r.js)} Schritte/s · Schnell nicht verfügbar`;
+      else out.textContent = `Bisher ${num(r.js)} · Schnell ${num(r.wasm)} Schritte/s (${(r.wasm / r.js).toFixed(1).replace('.', ',')}-mal)`;
+    } catch (e) {
+      console.error(e);
+      out.textContent = 'Das Messen hat nicht geklappt.';
+    } finally { b.disabled = false; renderKernel(); }
+  });
+}
+
 function renderSettings() {
   renderWriters();
   renderLook();
   renderAccount();
+  renderKernel();
   $('allow-finger').checked = !!app.settings.allowFinger;
   updateWaiting();
   renderDiagnostics();
@@ -629,6 +681,7 @@ async function boot() {
   wireRepoDialog();
 
   wireWriters();
+  wireKernel();
   app.look = createLookControls($('look-settings'), { get: () => displayOf(app.writer), set: saveDisplay });
   const startGo = async () => {
     const w = await useWriter($('start-writer').value);
