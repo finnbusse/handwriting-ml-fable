@@ -50,7 +50,7 @@ const LONG = ['baum', 'holz'].flatMap((s) => WORDS.split('\n').map((w) => `${w}$
 const ready = (page) => page.waitForSelector('#gen-work:not([hidden])', { timeout: 30000 });
 const dbg = (page) => page.evaluate(() => window.__hw.generate.pageDebug());
 // idle: nothing being written and the pen ("Schreiben zeigen") done with what was
-const idle = (page, timeout = 240000) => L.until(async () => { const d = await dbg(page); return d.phase === 'idle' && d.rewriting.length === 0 && !d.pen.engaged; }, timeout, 150);
+const idle = (page, timeout = 240000) => L.until(async () => { const d = await dbg(page); return d.phase === 'idle' && d.rewriting.length === 0 && !d.pen.engaged; }, timeout, 250);
 const noErrors = (errors) => errors.filter((e) => !/Failed to load resource|ERR_/.test(e));
 const openStyle = async (page) => { if (!(await page.isVisible('#gen-style'))) await page.click('#gen-style-btn'); };
 const pick = async (page, key, value) => { await openStyle(page); await page.click(`.gen-choice[data-k="${key}"][data-v="${value}"]`); await page.waitForTimeout(150); };
@@ -206,7 +206,7 @@ async function tablet(browser, server) {
   // ---- cancel ----
   await page.fill('#pg-text', LONG);
   await page.click('#pg-write');
-  await L.until(async () => { const d = await dbg(page); return d.phase === 'writing' && d.placed >= 3; }, 60000, 100);
+  await L.until(async () => { const d = await dbg(page); return d.phase === 'writing' && d.done >= 3 && d.placed >= 3; }, 60000, 100);
   await page.click('#pg-cancel');
   await idle(page, 15000);
   const c1 = await dbg(page);
@@ -460,18 +460,22 @@ async function plainSame(browser, server) {
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   closers.push(() => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }));
   const other = { url: `http://localhost:${srv.address().port}/index.html` };
-  // the second look: a text long enough that lines are laid out again once the typical
-  // size is fixed (the case where a region repaint would differ from a whole redraw)
-  // the second look: a text long enough that lines are laid out again once the typical size
-  // is fixed; the third: a document with marks and a table, whose canvas is compared drawn
+  // The typical letter size comes from the first 4 pieces (pen.js FIRST_PIECES), in the app before
+  // from 12: texts of up to four pieces are compared with it, longer ones with and without the
+  // pen.  The second look: a text long enough that lines are laid out again once the typical
+  // size is fixed; the third and the fourth: marks and a table, whose canvas is compared drawn
   // whole (another pen and back: a page written piece by piece has clipped regions, whose
-  // edge pixels depend on the order the pieces came in)
-  const looks = [['default', LETTER, []], ['Bleistift, kariert, dunkel', `${LETTER}\n\n${WORDS.split('\n').slice(0, 18).join(' ')}`, [['pen', 'bleistift'], ['paper', 'kariert'], ['scheme', 'light_on_dark']]],
-    ['marks and a table, Bleistift', PEN_DOC, [['pen', 'bleistift']]]];
-  for (const [tag, text, sets] of looks) {
+  // edge pixels depend on the order the pieces came in).  The last device row is left out of
+  // the hash: the paper ends inside it, and the app before drew paper over paper there on a
+  // redraw (this app clears first; canvasData checks the whole page against one drawing).
+  const looks = [['plain, four pieces at most', 'Liebe Anna,\n\nvielen Dank für die schönen Blumen.', [], true],
+    ['plain, Bleistift, kariert, dunkel', `${LETTER}\n\n${WORDS.split('\n').slice(0, 18).join(' ')}`, [['pen', 'bleistift'], ['paper', 'kariert'], ['scheme', 'light_on_dark']], false],
+    ['marks and a table, Bleistift', PEN_DOC, [['pen', 'bleistift']], false],
+    ['a table with marks, four pieces, Bleistift', '| ==Kern== | Wand |\n|---|---|\n| hart | *weich* |', [['pen', 'bleistift']], true]];
+  for (const [tag, text, sets, withBase] of looks) {
     const out = [];
     // this app with the pen, this app without it, the app before
-    for (const [s, pen] of [[server, true], [server, false], [other, null]]) {
+    for (const [s, pen] of [[server, true], [server, false], ...(withBase ? [[other, null]] : [])]) {
       const hf = await modelRepo();
       const { page, ctx, errors } = await L.newApp(browser, s, { hash: '#/schreiben', signedIn: true, hf, init: FIXED_DAY });
       await ready(page);
@@ -485,21 +489,25 @@ async function plainSame(browser, server) {
       await page.evaluate(() => { document.activeElement.blur(); const r = Math.random; Math.random = () => 0.25; document.getElementById('pg-write').click(); Math.random = r; });
       if (pen === null) await L.until(async () => { const d = await dbg(page); return d.phase === 'idle' && d.rewriting.length === 0; }, 240000, 150);
       else await idle(page);
-      if (text === PEN_DOC && pen !== true) { await pick(page, 'pen', 'fineliner'); await pick(page, 'pen', 'bleistift'); await page.click('#gen-style-btn'); }
+      const total = (await dbg(page)).total;
+      if (sets.some(([, v]) => v === 'bleistift') && pen !== true) { await pick(page, 'pen', 'fineliner'); await pick(page, 'pen', 'bleistift'); await page.click('#gen-style-btn'); }
+      const whole = pen === null ? null : await canvasData(page, 0);
       const c = await page.evaluate(async () => {
         await window.__hw.generate.painted();
         const src = document.querySelector('#pg-pages .pg-page canvas');
         const t = Object.assign(document.createElement('canvas'), { width: src.width, height: src.height });
         t.getContext('2d').drawImage(src, 0, 0);
-        const a = t.getContext('2d').getImageData(0, 0, t.width, t.height).data;
+        const a = t.getContext('2d').getImageData(0, 0, t.width, t.height - 1).data;
         return [t.width, t.height, Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', a))).map((v) => v.toString(16).padStart(2, '0')).join('')].join(' ');
       });
       const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#pg-pdf')]);
-      out.push({ canvas: c, pdf: fs.readFileSync(await dl.path()), errors: noErrors(errors) });
+      out.push({ canvas: c, pdf: fs.readFileSync(await dl.path()), errors: noErrors(errors), total, whole });
       await ctx.close();
     }
-    L.check(`${tag}: the same canvas pixels with the pen, without it and in the app before`, out[0].canvas === out[1].canvas && out[1].canvas === out[2].canvas, out.map((o) => o.canvas).join(' | '));
-    L.check(`${tag}: the same PDF bytes with the pen, without it and in the app before`, out[0].pdf.equals(out[1].pdf) && out[1].pdf.equals(out[2].pdf), out.map((o) => o.pdf.length).join(' | '));
+    const before = withBase ? ' and in the app before' : '';
+    L.check(`${tag}: the same canvas pixels with the pen, without it${before}`, out.every((o) => o.canvas === out[0].canvas) && (!withBase || out[0].total <= 4), out.map((o) => `${o.total}: ${o.canvas}`).join(' | '));
+    L.check(`${tag}: with and without the pen, the canvas is the page drawn once, whole`, out.filter((o) => o.whole).every((o) => o.whole.diff === 0 && o.whole.big === 0), JSON.stringify(out.map((o) => o.whole)));
+    L.check(`${tag}: the same PDF bytes with the pen, without it${before}`, out.every((o) => o.pdf.equals(out[0].pdf)), out.map((o) => o.pdf.length).join(' | '));
     L.check(`${tag}: no page errors`, out.every((o) => !o.errors.length), out.flatMap((o) => o.errors).join(' | '));
   }
 }
@@ -547,7 +555,7 @@ const aheadCheck = (page) => page.evaluate(async () => {
  *  change on the way; the PDF as soon as all is written; the finished page as drawn whole. */
 async function penWrites(browser, server) {
   const hf = await modelRepo();
-  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init: FIXED_DAY });
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init: FIXED_DAY, dsf: 1 });
   await ready(page);
   await page.click('.gen-modes [data-mode="seite"]');
   L.check('pen: "Schreiben zeigen" is on by default', await page.isChecked('#pg-animate'));
@@ -559,10 +567,11 @@ async function penWrites(browser, server) {
     if (d.phase === 'idle' && !d.pen.engaged) break;
     if (d.pen.engaged && d.pen.frontier) sawNow = sawNow || d.pen.now;
     if (d.phase === 'writing' && d.pen.log.length === 0 && d.done > 0) rested = true;
-    if (k % 3 === 0 && d.pen.log.length) { const c = await aheadCheck(page); if (c.big > worst) worstAt = { ...c.at, k, changed }; worst = Math.max(worst, c.big); samples++; }
+    if (k % 6 === 0 && d.pen.log.length) { const c = await aheadCheck(page); if (c.big > worst) worstAt = { ...c.at, k, changed }; worst = Math.max(worst, c.big); samples++; }
     if (!changed && d.pen.log.length > 30) { await pick(page, 'pen', 'fueller'); await page.click('#gen-style-btn'); changed = true; }
     // the PDF as soon as everything is written, while the pen is still on its way
-    if (!early && d.phase === 'idle' && d.pen.engaged && !(await page.isDisabled('#pg-pdf'))) {
+    // (after the pen change: the PDF is drawn with the pen chosen)
+    if (!early && changed && d.phase === 'idle' && d.pen.engaged && !(await page.isDisabled('#pg-pdf'))) {
       const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#pg-pdf')]);
       early = fs.readFileSync(await dl.path());
     }
@@ -613,19 +622,93 @@ async function penWrites(browser, server) {
   L.check('"Sofort zeigen": the pen stops, the page is complete as without it', !s1.pen.engaged && s2.pen.log.length === s1.pen.log.length && c2.big === 0 && s2.placed === s2.total, JSON.stringify([s1.pen.log.length, s2.pen.log.length, c2]));
 
   // a tap on a word while the pen writes: its piece is written again, by the pen
-  await page.fill('#pg-text', LONG);
+  await page.fill('#pg-text', LONG.split('\n').slice(0, 16).join('\n'));
   await page.click('#pg-write');
   await L.until(async () => { const x = await dbg(page); return x.pen.log.some((e) => e[2] >= 1); }, 120000, 50);
   const t0 = (await dbg(page)).words.find((w) => w.piece === 0);
-  const pt = await wordPoint(page, t0);
-  await page.mouse.click(pt.x, pt.y);
-  await page.waitForTimeout(150);
+  // the view follows the pen: the word may have left it (scrolled back to, as a user would)
+  const vh = page.viewportSize().height;
+  for (let k = 0; k < 8 && !(await page.isVisible('#pg-redo')); k++) {
+    const pt = await wordPoint(page, t0);
+    if (pt.y < 80 || pt.y > vh - 120) { await page.mouse.move(pt.x, vh / 2); await page.mouse.wheel(0, pt.y - vh / 3); await page.waitForTimeout(300); continue; }
+    await page.mouse.click(pt.x, pt.y);
+    await page.waitForTimeout(200);
+  }
   await page.click('#pg-redo');
   await idle(page);
   const r1 = await dbg(page), c3 = await canvasData(page, 0);
   const again = r1.pen.log.findIndex((e, j) => e[2] === 0 && r1.pen.log.slice(0, j).some((x) => x[2] >= 1));
   L.check('tap-rewrite while the pen writes: the piece is written anew by the pen, the page right', r1.versions[0] === 1 && again > 0 && c3.big === 0 && r1.placed === r1.total, JSON.stringify([r1.versions[0], again, c3]));
   L.check('pen: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
+  await ctx.close();
+}
+
+// Underline and highlighter runs across pieces, lists, a box, a line in parts, a table.
+const RUNS = `# Markierungen
+Hier ist ==ein langer markierter Satz über zwei Stücke== und mehr.
+- erster Punkt mit __Linie bis in den nächsten Teil__
+- [x] erledigt
+1. eins
+2. zwei
+Licht -> Zucker
+> Merke: ein Kasten
+Links {rechts} rechts
+
+| A | B |
+|---|---|
+| eins | zwei |`;
+// One engine whose results come at least `gap` ms apart; the n-th result (n in `hold`: the
+// text after a bullet, a check box, an arrow) waits until the test calls __release(), once
+// the pen stands right after the mark.
+const SLOW_ENGINE = (gap, hold = []) => `Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 2 });
+{ const W = window.Worker; let last = 0, n = 0;
+  window.__held = null;
+  window.__release = () => { const f = window.__held; window.__held = null; if (f) f(); };
+  window.Worker = class extends W {
+    set onmessage(f) { if (!/engine/.test(this.__url)) { super.onmessage = f; return; }
+      super.onmessage = (e) => {
+        if (!e.data || e.data.type !== 'done') { f(e); return; }
+        const at = Math.max(performance.now(), last + ${gap}); last = at;
+        const go = () => setTimeout(() => f(e), at - performance.now());
+        if (${JSON.stringify(hold)}.includes(n++)) window.__held = () => { last = performance.now(); f(e); }; else go();
+      }; }
+    constructor(u, o) { super(u, o); this.__url = String(u); }
+  }; }`;
+
+/** Pieces arriving slowly, one engine: the pen starts with the first pieces, and no stroke it
+ *  wrote is written twice, vanishes or moves while later pieces change the layout. */
+async function penSlow(browser, server) {
+  const hf = await modelRepo();
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init: `${FIXED_DAY}\n${SLOW_ENGINE(250, [5, 8, 12])}`, dsf: 1 });
+  await ready(page);
+  await page.click('.gen-modes [data-mode="seite"]');
+  await page.fill('#pg-text', RUNS);
+  await writeSeeded(page);
+  let worst = 0, samples = 0, firstInk = null, total = 0, held = null, lastLog = -1, rests = 0;
+  for (let k = 0; k < 3000; k++) {
+    const d = await dbg(page);
+    total = d.total;
+    if (d.phase === 'idle' && !d.pen.engaged && k > 2) break;
+    if (firstInk === null && d.pen.log.length) firstInk = d.done;
+    if (k % 5 === 0 && d.pen.log.length) { worst = Math.max(worst, (await aheadCheck(page)).big); samples++; }
+    // a held piece comes once the pen rests where it stands (or after 20 s, should it not)
+    if (await page.evaluate(() => !!window.__held)) {
+      if (held === null) held = Date.now();
+      if ((d.pen.cur === null && d.pen.log.length === lastLog) || Date.now() - held > 20000) { rests++; await page.evaluate(() => window.__release()); held = null; }
+    }
+    lastLog = d.pen.log.length;
+    await page.waitForTimeout(120);
+  }
+  await idle(page);
+  const d = await dbg(page);
+  L.check('slow pieces: one engine, the pen starts after the first few pieces', d.workers === 1 && firstInk !== null && firstInk <= 6 && total > 12 && rests === 3, JSON.stringify({ workers: d.workers, firstInk, total, rests }));
+  const pos = new Map(d.pen.order.map((e, j) => [e[5], j]));
+  const seq = d.pen.log.map((e) => pos.get(e[4]));
+  L.check('slow pieces: every stroke and band written once, in reading order', seq.length === d.pen.order.length && seq.every((v, j) => v === j), JSON.stringify(seq.filter((v, j) => v !== j).slice(0, 12)));
+  L.check('slow pieces: nothing ahead of the pen, nothing gone behind it', samples >= 5 && worst === 0, JSON.stringify({ samples, worst }));
+  const c = await canvasData(page, 0);
+  L.check('slow pieces: the finished page is the page drawn whole', c.diff === 0 && c.big === 0, JSON.stringify(c));
+  L.check('slow pieces: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
   await ctx.close();
 }
 
@@ -663,7 +746,7 @@ async function penSwitch(browser, server) {
  *  written anew from the same inks; cancelling leaves the document before it. */
 async function update(browser, server) {
   const hf = await modelRepo();
-  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init: FIXED_DAY });
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init: FIXED_DAY, dsf: 1 });
   await ready(page);
   await page.click('.gen-modes [data-mode="seite"]');
   L.check('button: "Schreiben" without a document', (await page.textContent('#pg-write')).trim() === 'Schreiben');
@@ -692,8 +775,14 @@ async function update(browser, server) {
   const sc = await page.evaluate(() => window.__hw.generate.pageDebug().scratch());
   L.check('update: the document equals one laid out anew from the same inks', sc && sc.same, JSON.stringify(sc));
   L.check('update: the pen wrote only the new pieces', d1.pen.log.length > 0 && d1.pen.log.every((e) => d1.pen.order.some((o) => o[5] === e[4])) && new Set(d1.pen.log.map((e) => e[2])).size <= fresh + 1, JSON.stringify([...new Set(d1.pen.log.map((e) => e[2]))]));
-  const cu = await canvasData(page, 0);
-  L.check('update: the page as drawn whole', cu.big === 0 && cu.diff === 0, JSON.stringify(cu));
+  // every page, scrolled to (a page away from the view is brought up to date when it comes near)
+  const cu = [];
+  for (let k = 0; k < d1.pages; k++) {
+    await page.evaluate((i) => document.querySelectorAll('#pg-pages .pg-page')[i].scrollIntoView(), k);
+    await page.waitForTimeout(250);
+    cu.push(await canvasData(page, k));
+  }
+  L.check('update: every page as drawn whole', cu.every((c) => c.big === 0 && c.diff === 0), JSON.stringify(cu));
   L.check('button: "Schreiben" again after the update', (await page.textContent('#pg-write')).trim() === 'Schreiben');
   // cancelled: the document before stays
   await page.fill('#pg-text', `${edited}\nNoch eine ganz neue Zeile am Ende`);
@@ -704,12 +793,22 @@ async function update(browser, server) {
   const d2 = await dbg(page);
   L.check('update cancelled: the document before it stays, said so', JSON.stringify(d2.words) === JSON.stringify(d1.words) && JSON.stringify(d2.ink) === JSON.stringify(d1.ink) && /bleiben, wie sie waren/.test(await page.textContent('#pg-note')), await page.textContent('#pg-note'));
   L.check('button: "Aktualisieren" after the cancel (the text still differs)', (await page.textContent('#pg-write')).trim() === 'Aktualisieren');
+  // equal texts: the n-th of them keeps the ink of the n-th before (the first line deleted)
+  await page.fill('#pg-text', 'ja\n\nnein\n\nja\n\nja');
+  await page.click('#pg-write');
+  await idle(page);
+  const e0 = await dbg(page);
+  await page.fill('#pg-text', 'nein\n\nja\n\nja');
+  await page.click('#pg-write');
+  await idle(page);
+  const e1 = await dbg(page), jas = (d) => d.pieces.map((t, i) => [t, i]).filter(([t]) => t === 'ja').map(([, i]) => JSON.stringify(d.ink[i]));
+  L.check('update: equal texts keep their ink in their order', e0.pieces.length === 4 && e1.pen.asked === 0 && JSON.stringify(jas(e1)) === JSON.stringify(jas(e0).slice(0, 2)), JSON.stringify([e0.pieces, e1.pieces, e1.pen.asked]));
   // the same text again: everything anew with a new seed
-  await page.fill('#pg-text', edited);
+  L.check('button: "Schreiben" for the text as written', (await page.textContent('#pg-write')).trim() === 'Schreiben');
   await page.click('#pg-write');
   await idle(page);
   const d3 = await dbg(page);
-  L.check('"Schreiben" with the text unchanged: all pieces anew, a new seed', d3.pen.asked === d3.total && d3.pen.kept === 0 && d3.seed !== d1.seed, JSON.stringify([d3.pen.asked, d3.total, d3.seed, d1.seed]));
+  L.check('"Schreiben" with the text unchanged: all pieces anew, a new seed', d3.pen.asked === d3.total && d3.pen.kept === 0 && d3.seed !== e1.seed, JSON.stringify([d3.pen.asked, d3.total, d3.seed, e1.seed]));
   L.check('update: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
   await ctx.close();
 }
@@ -790,7 +889,16 @@ async function unwrap(browser, server) {
   const browser = await L.launch();
   try {
     const only = (process.env.PAGE_ONLY || '').split(',').filter(Boolean);
-    for (const part of [tablet, workersAgree, robustness, rich, table, unwrap, plainSame, penWrites, penSwitch, update, phoneDark]) if (!only.length || only.includes(part.name)) await part(browser, server);
+    // two lanes side by side (each part has its own context): run.cjs gives a file 300 s
+    const lane = async (parts) => {
+      for (const part of parts) {
+        if (only.length && !only.includes(part.name)) continue;
+        const t = Date.now();
+        try { await part(browser, server); } catch (e) { console.error(e); L.check(`${part.name} ran without exception`, false, String(e)); }
+        console.log(`   (${part.name}: ${Math.round((Date.now() - t) / 1000)} s)`);
+      }
+    };
+    await Promise.all([lane([tablet, workersAgree, robustness, rich, table, unwrap, plainSame, penSwitch, phoneDark]), lane([penWrites, penSlow, update])]);
   } catch (e) {
     console.error(e); L.check('test ran without exception', false, String(e));
   } finally {

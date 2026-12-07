@@ -9,10 +9,19 @@
 //
 // A five-page document with lists, boxes and a table (218 pieces) takes 14-23 ms to lay out
 // in Node and 85-90 ms on the page with the CPU slowed 4x, once per frame while pieces
-// arrive: here it runs beside the page (written so at CPU / 4: no task over 50 ms on the
-// page; laid out on the page as before, 40 tasks over 50 ms).  A page that came out as before is not sent again (the page keeps
-// its object), the strokes of the others are handed over, not copied.
-import { layoutDocument, typicalSize, TYPICAL_PIECES } from './document.js';
+// arrive.  Here it runs beside the page: written so at CPU / 4, no task over 50 ms on the
+// page; laid out on the page as before, 40 tasks over 50 ms.  A page that came out as before
+// is not sent again (the page keeps its object), the strokes of the others are handed over.
+import { layoutDocument, typicalSize } from './document.js';
+
+// The page's typical letter size is the median of the first pieces only (document.js:
+// typicalSize), so that nothing shown moves while the rest arrives.  The pen writes only what
+// can no longer move, so it starts after them: here four pieces, one round of four engines,
+// not document.js's twelve (TYPICAL_PIECES), after which the page stayed empty for three
+// rounds (20 s with three engines on a loaded machine).  Four put the writing's size within
+// 2.8 % rms (at most 5.5 %) of what the median of the whole text gives, twelve within 1.9 %
+// (5.1 %): real model, 6 texts x 3 seeds, up to 40 pieces each.
+export const FIRST_PIECES = 4;
 
 /** A stroke's or band's extent: [x0, y0, x1, y1] (mm). */
 export function extent(p, step) {
@@ -48,6 +57,12 @@ export function penOrder(doc, plan) {
   let last = null;                                  // the last row with words: [page, line]
   doc.pages.forEach((p, pi) => { for (const w of p.words) if (!last || pi > last[0] || w.line > last[1]) last = [pi, w.line]; });
   const lineEnd = (piece) => { const list = plan.paragraphs[plan.pieces[piece].para] || []; return list[list.length - 1]; };
+  // the first piece written on a later page: the text of a mark that ends a page (a rule)
+  const later = doc.pages.map(() => -1);
+  for (let pi = doc.pages.length - 2; pi >= 0; pi--) {
+    const ws = doc.pages[pi + 1].words;
+    later[pi] = ws.length ? Math.min(...ws.map((w) => w.piece)) : later[pi + 1];
+  }
   let need = 0;
   return doc.pages.map((page, pi) => {
     // a table is written cell by cell, row by row: a cell's rows go before the next cell
@@ -96,7 +111,11 @@ export function penOrder(doc, plan) {
     // a decoration belongs to the word it follows, a mark before its text to that text
     const owner = list.map((e) => e.piece ?? -1);
     for (let j = 0, prev = -1; j < list.length; j++) { if (list[j].piece !== undefined) prev = list[j].piece; else if (list[j].after) owner[j] = prev; }
-    for (let j = list.length - 1, next = -1; j >= 0; j--) { if (list[j].piece !== undefined) next = list[j].piece; else if (owner[j] < 0) owner[j] = next; }
+    for (let j = list.length - 1, next = later[pi]; j >= 0; j--) { if (list[j].piece !== undefined) next = list[j].piece; else if (owner[j] < 0) owner[j] = next; }
+    // A mark with no text after it yet waits for that text: the pen's place is counted per
+    // owner, and the text arriving would take the mark over from the word before it (a check
+    // box passed under piece 8 came back in front of the pen under piece 9).
+    for (let j = 0; j < list.length; j++) if (owner[j] < 0 && !list[j].after && !doc.complete) list[j].own = Infinity;
     for (let j = 0, prev = -1; j < list.length; j++) { if (owner[j] >= 0) prev = owner[j]; else owner[j] = prev; }
     const out = new Float64Array(4 * list.length);
     list.forEach((e, j) => {
@@ -111,12 +130,14 @@ export function penOrder(doc, plan) {
  * How many pieces from the start of the text the layout can no longer move: the first
  * piece not yet written, held back to the start of every unit whose place depends on all
  * of it while some of it is missing (a box: it moves to the next page when it no longer
- * fits; a heading: it keeps the row after it; a numbered list: its text column follows
+ * fits; a heading near the end of a page: it goes to the next page with the row after it
+ * when that row does not fit, so it waits for it; a numbered list: its text column follows
  * its widest label; a centred or right-aligned line: it is shifted once it is filled; a
  * table and a line in parts: shown only whole).  0 until the typical letter size is fixed
- * (document.js: TYPICAL_PIECES): until then every piece shown may still change its size.
+ * (FIRST_PIECES): until then every piece shown may still change its size.
+ * doc: the layout of `written`, which tells where a heading stands.
  */
-export function settledPieces(plan, written, fixed) {
+export function settledPieces(plan, written, fixed, doc = null) {
   const N = plan.pieces.length;
   let f = 0;
   while (f < N && written[f]) f++;
@@ -154,6 +175,11 @@ export function settledPieces(plan, written, fixed) {
     let nb = bi + 1;
     while (nb < plan.blocks.length && plan.blocks[nb].type === 'blank') nb++;
     const own = blockSpan[bi], next = nb < plan.blocks.length ? blockSpan[nb] : null;
+    // Far enough from the page's end for itself (a second row), the empty rows after it and
+    // the next row, a heading before plain text or a list cannot move: it does not wait.
+    const at = doc && doc.pieces[own[1] - 1], nbk = next ? plan.blocks[nb] : null;
+    if (at && nbk && nbk.type !== 'table' && nbk.type !== 'heading' && nbk.box === plan.blocks[bi].box
+      && at.line + 3 + Math.max(1, nb - bi - 1) < doc.geometry.baselines.length) continue;
     let end = own[1];
     if (next) { end = Math.max(end, next[0] + 1); for (const g of groups) if (g[0] <= next[0] && next[0] < g[1]) end = Math.max(end, g[1]); }
     groups.push([own[0], end]);
@@ -169,18 +195,18 @@ export function settledPieces(plan, written, fixed) {
 /** One run's layout state: the plan, what is written, the typical size once fixed. */
 const newRun = (plan, opts, written = []) => ({ plan, opts, written, typical: undefined, sent: [] });
 
-/** Lay out a run (the typical size fixed as page-view.js always did: once the first
- *  TYPICAL_PIECES pieces are there, then kept, so a rewrite moves nothing before it). */
+/** Lay out a run (the typical size fixed once the first FIRST_PIECES pieces are there, then
+ *  kept, so a rewrite moves nothing before it). */
 function layoutRun(r, settings) {
   if (r.typical === undefined) {
-    const need = Math.min(TYPICAL_PIECES, r.plan.pieces.length);
+    const need = Math.min(FIRST_PIECES, r.plan.pieces.length);
     let have = 0;
     for (let i = 0; i < need; i++) if (r.written[i]) have++;
-    if (have === need) r.typical = typicalSize(r.written);
+    if (have === need) r.typical = typicalSize(r.written, FIRST_PIECES);
   }
   const doc = layoutDocument(r.plan, r.written, settings, { ...r.opts, typical: r.typical });
   const fixed = r.typical !== undefined;
-  return { doc, order: penOrder(doc, r.plan), settled: settledPieces(r.plan, r.written, fixed), fixed };
+  return { doc, order: penOrder(doc, r.plan), settled: settledPieces(r.plan, r.written, fixed, doc), fixed };
 }
 
 const sig = (p, step) => { const n = p.length, m = step * Math.floor(n / (2 * step)); return `${n}:${p[0]},${p[1]},${p[m]},${p[m + 1]},${p[n - step]},${p[n - step + 1]}`; };

@@ -395,7 +395,10 @@ geometry is in millimetres, y down, from the top left corner.
   known factor (4-fold by line) its error is 0.136 (stroke size alone 0.220,
   ink alone 0.140), of which most is the real lines' own size (two pieces of one
   line: 0.085). A piece is pulled towards the median estimate of the first 12
-  pieces (so nothing shown moves while the rest is written) by
+  pieces (so nothing shown moves while the rest is written; the page mode takes the
+  first 4, `pen.js: FIRST_PIECES`, so that its pen can start after one round of four
+  engines: with the real model that puts the size within 2.8 % rms, at most 5.5 %, of
+  what the whole text's median gives, 12 pieces within 1.9 %, at most 5.1 %) by
   0.7 of its deviation (cov with an independent x-height fit / variance, measured
   on 117 generated pieces), clamped to ×0.8–1.25; words of 4+ characters
   additionally towards their piece by 0.46 (clamped ×0.85–1.18). A rewrite keeps
@@ -522,23 +525,36 @@ reloaded.
   other, row by row; a band is swept over its words and then drawn under them (a
   clipped region, as below). The stroke on its way is drawn up to the pen (the quick
   sheet's hold / unhold: its box kept and put back every frame); a finished stroke is
-  drawn exactly as without the pen. Pace: 260 points a second when nothing waits (the
-  quick sheet's); when written pieces wait, so fast that they are 2 s of writing (it
-  gathers speed over about a second, it slows down at once); once
-  the last piece is written, the rest is on the page within 1.8 s. The pen rests where
-  the next entry's pieces can still move (`settledPieces`): until the first 12 pieces
-  have fixed the letter size (`TYPICAL_PIECES`; a text of fewer pieces: until all are
-  written), and before a box, a heading with the row after it, a numbered list, a
-  centred or right-aligned line, a line in parts or a table until all of it is written;
-  so nothing the pen wrote ever moves (checked in Node: of the 68 446 entries the pen
-  could draw at the prefixes of a five-page document of 218 pieces, and those of two
-  shorter ones with a table, none changed in the finished document). Its place is
+  drawn exactly as without the pen. Pace: at least 260 points a second (the quick
+  sheet's); while the engines write, as fast as it must be to finish 1.8 s after the
+  last piece at the rate measured in this run (what waits plus the pieces still to
+  come at the points per piece laid out so far, over the time left), so it writes
+  evenly instead of racing after each round of the engines; it gathers speed over
+  about a second and slows down at once; once the last piece is written, the rest is
+  on the page within 1.8 s. The pen rests where the next entry's pieces can still
+  move (`settledPieces`): until the first 4 pieces have fixed the letter size
+  (`FIRST_PIECES`; a text of fewer pieces: until all are written), before a box, a
+  numbered list, a centred or right-aligned line, a line in parts or a table until all
+  of it is written, and before a heading within four rows of a page's end (or before a
+  table, a box or another heading) until the row after it is written: anywhere else
+  that row fits on the page whatever it holds, so the heading cannot move to the next
+  one. A mark before its text (a bullet, a check box, an arrow) waits for the first
+  word after it. So nothing the pen wrote moves, and no place the pen stood at names
+  other strokes in a later layout (checked in Node for pieces arriving in order and in
+  shuffled rounds: a five-page document of 218 pieces, the format example, a table
+  document, a three-page one and one with underline and highlighter runs across
+  pieces: 0 of about 178 000
+  places; a check box taken over by the next piece once its text came was the one case
+  before the rule for marks); tested in the browser with one engine and pieces 250 ms
+  apart. Its place is
   the piece of the entry and how many entries of that piece came before, so it survives
   a new layout. The view follows the pen (also upwards, after an update) until the
   writer scrolls. "Sofort zeigen" (beside Stil while the pen writes) shows the rest at
   once for this run; switching the pen off does the same. A page the pen left with
   strokes drawn out of their order is drawn whole once more when the pen is done, so
-  the finished canvas is the page drawn whole, pixel for pixel; with the pen off the
+  the finished canvas is the page drawn whole, pixel for pixel (a page drawn whole is
+  cleared first: the paper ends inside the last device row, 937.7 of 938 rows at
+  663 px, and paper drawn over paper left that row darker); with the pen off the
   pages are drawn as before. A tap-rewrite with the pen on: the new ink of the piece is
   written by the pen; what moved with it is there at once. The PDF can be saved as soon
   as everything is written, also while the pen is on its way (the same bytes).

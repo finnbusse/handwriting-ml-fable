@@ -7,13 +7,13 @@
 // PDF.  pen.js also gives the order in which the pen puts a page on paper.
 // view.js owns the model and the shared controls (Stil, Lesbarkeit) and hands them in.
 import {
-  planDocument, pieceSeed, preparePiece, layoutDocument, wordAt, pieceBoxes,
+  planDocument, pieceSeed, preparePiece, layoutDocument, wordAt, pieceBoxes, typicalSize,
   PAGE, DOC_PAPERS, DOC_SIZES,
 } from './document.js';
 import { lookColors, drawDocumentPage, BOLD } from './render.js';
 import { documentToPDF, pdfFileName } from './pdf.js';
 import { createEnginePool, poolSize } from './engine-client.js';
-import { createLayouts } from './pen.js';
+import { createLayouts, FIRST_PIECES } from './pen.js';
 import { parseMarkup, plainText, detectFormat } from './markup.js';
 import { unwrapLines } from './unwrap.js';
 import { createFormatHelp } from './format-help.js';
@@ -34,12 +34,13 @@ const MAX_PIXELS = 8e6;        // per page canvas
 const KEEP_PAGES = 3;
 const TAP_MOVE = 10;           // CSS px a tap may move and still count as a tap
 const REACH = { touch: 3, pen: 2, mouse: 1.5 };   // mm around a word that still hits it (a finger is wide)
-// The pen: points a second when nothing waits, the pace of the quick sheet (view.js BASE_PPS);
-// when written pieces wait, fast enough that what waits is CATCHUP_S of writing (three engines
-// write about 600 points a second, more than twice the calm pace); once the last piece is
-// written, the rest is on the page within FINISH_S.
-const PEN_PPS = 260, CATCHUP_S = 2, FINISH_S = 1.8, SPEEDUP_S = 1;
-const LOG_MAX = 20000;         // debug: entries of the pen's log kept
+// The pen: points a second at least, the pace of the quick sheet (view.js BASE_PPS).  Three
+// engines write about 600 points a second, more than twice that: the pen then goes as fast as
+// it must to be done FINISH_S after the last piece, at the engines' measured rate, so that it
+// writes evenly instead of racing after each round and resting before the next; once the last
+// piece is written, the rest is on the page within FINISH_S.  It gathers speed over SPEEDUP_S.
+const PEN_PPS = 260, FINISH_S = 1.8, SPEEDUP_S = 1;
+const LOG_MAX = 5000;          // debug: entries of the pen's log kept (a five-page document: about 3 000)
 
 const squash = (s) => s.split('\n').map((l) => l.trim().replace(/\s+/gu, ' ')).join('\n').replace(/\n+$/, '');
 /** A parsed text with nothing in it but its words and lines: written as the text itself. */
@@ -73,7 +74,7 @@ export function createPageView(deps) {
     run: null,            // { id, token, text, seed, bias, plan, written, version, info, sizeByBias, start, done, cancelled, pen, prev }
     view: null,           // the run whose document is shown (an update shows the one before until its own is laid out)
     doc: null, order: [], settled: 0, phase: 'idle', rewriting: new Set(), pick: null, follow: true,
-    lay: null, laying: false, again: false, waiters: [],   // the layout worker, one request at a time
+    lay: null, laying: false, again: false, waiters: [], posted: 0,   // the layout worker, one request at a time
     G: null, Gtag: '', shown: [], held: null, cur: null,  // the pen: entries in reading order, what each page shows, the stroke on its way
     frames: [],           // per page: { wrap, canvas, id, key, drawn: Map key -> { n, box } of what is on the canvas, seen }
     near: new Set(), done: new Set(), seen: 0, raf: 0, lastStatus: '',
@@ -141,9 +142,10 @@ export function createPageView(deps) {
     if (!r) { emptyLayout(); flushWaiters(); return; }
     if (P.laying) { P.again = true; return; }
     P.laying = true;
+    const asked = P.posted;
     layouts().layout(r.id, docSettings()).then((res) => {
       P.laying = false;
-      if (res && r === P.run) applyLayout(r, res);
+      if (res && r === P.run) applyLayout(r, res, asked);
       if (P.again) { P.again = false; relayout(); } else flushWaiters();
     });
   }
@@ -151,22 +153,27 @@ export function createPageView(deps) {
   /** Resolves once the document shown holds every piece written so far. */
   const laidOut = () => new Promise((res) => { P.waiters.push(res); if (P.stale && !P.laying) relayout(); else flushWaiters(); });
 
-  function applyLayout(r, res) {
+  /** asked: the rewrites posted to the layout before it was asked for this one. */
+  function applyLayout(r, res, asked) {
     // an update shows the document before it until its own letter size is fixed
     if (r.prev && P.view !== r && !res.fixed && P.phase === 'writing') return;
     if (P.view !== r) {
       if (P.view) P.view.shown = { doc: P.doc, order: P.order, settled: P.settled };   // to go back to if the update is cancelled
       P.view = r; P.pick = null;
     }
+    const old = P.G || [];
     P.doc = res.doc; P.order = res.order; P.settled = res.settled; P.G = null;
-    for (const i of r.redoNext) {
-      // a rewritten piece the pen has passed is written by the pen again; one still ahead
-      // of it is written in its turn
+    for (const [i, stamp] of r.redoNext) {
+      // a layout asked for before the new ink reached the worker still holds the old ink
+      if (stamp > asked) continue;
+      r.redoNext.delete(i);
+      // a rewritten piece the pen has passed is written by the pen again (what of it stays
+      // as it was, a check box before it, stays on the page); one still ahead of it is
+      // written in its turn
       const f = r.pen.frontier;
-      if (!f || i < f.q) r.pen.redo.set(i, new Set());
+      if (!f || i < f.q) r.pen.redo.set(i, new Set(old.filter((e) => e.owner === i).map((e) => e.key)));
       else if (i === f.q) r.pen.frontier = { q: i, k: 0 };
     }
-    r.redoNext.clear();
     P.done.clear();
     sync();
     schedule();
@@ -227,7 +234,7 @@ export function createPageView(deps) {
     return c;
   }
 
-  const meets =(a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+  const meets = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
   /** Overlapping boxes joined until none overlap (each is drawn anew once). */
   function disjoint(boxes) {
     const out = boxes.filter((b) => b[2] > b[0] && b[3] > b[1]).map((b) => b.slice());
@@ -317,6 +324,7 @@ export function createPageView(deps) {
         G.push({ p, i, k, key: `${p}/${c.list[k].key}`, need: ord[j + 1], owner, pts: ord[j + 3], rank: rank[owner < 0 ? N : owner]++ });
       }
     });
+    P.Gppp = o.doc.placed ? G.reduce((a, e) => a + e.pts, 0) / o.doc.placed : 0;
     return G;
   }
 
@@ -355,9 +363,16 @@ export function createPageView(deps) {
     if (pen.cur) waiting -= pen.cur.pos;
     const finishing = P.phase !== 'writing' && !P.rewriting.size;
     if (!finishing) pen.end = null; else if (pen.end === null) pen.end = now + 1000 * FINISH_S;
-    // the pen gathers speed over about a second (after the first pieces, many wait at once),
-    // and slows down at once; at the end it writes what the deadline asks
-    const want = finishing ? waiting / Math.max(dt, (pen.end - now) / 1000) : waiting / CATCHUP_S;
+    // while the engines write: what waits and what is still to come (at the points per piece
+    // laid out so far) spread over the time until the last piece, at the rate measured in
+    // this run; at the end, what the deadline asks
+    let want = 0;
+    const r = P.run, fresh = r ? r.done - r.kept : 0;
+    if (finishing) want = waiting / Math.max(dt, (pen.end - now) / 1000);
+    else if (r && P.phase === 'writing' && fresh > 0 && r.done < r.plan.pieces.length) {
+      const eta = ((now - r.start) / 1000 / fresh) * (r.plan.pieces.length - r.done);
+      want = (waiting + Math.max(0, r.plan.pieces.length - P.settled) * P.Gppp) / (eta + FINISH_S);
+    } else if (P.phase === 'writing' && r && r.done === r.plan.pieces.length) want = waiting / FINISH_S;
     pen.v = want > pen.v ? pen.v + (want - pen.v) * Math.min(1, dt / SPEEDUP_S) : want;
     const v = Math.max(PEN_PPS, pen.v, finishing ? want : 0);
     let adv = v * dt;
@@ -444,7 +459,7 @@ export function createPageView(deps) {
     if (h && !keepHold) { if (P.frames[h.page]) steps.push({ op: 'unhold', id: P.frames[h.page].id, keep: false }); P.held = null; }
     for (const i of todo) steps.push(...drawPage(i, o, shown ? shown[i] : null));
     if (cur && P.done.has(cur.e.p) && P.frames[cur.e.p].key === o.key) steps.push(...penSteps(cur, o, keepHold));
-    P.cur = cur;
+    P.cur = cur; P.paintedDoc = doc;
     painter.run(steps);
     keep();
     el.empty.hidden = !!(P.run && doc.placed) || P.phase === 'writing';
@@ -517,7 +532,9 @@ export function createPageView(deps) {
     const steps = [];
     // canon: the canvas is the page drawn whole (bands, then the strokes in their order)
     if (fresh) {
-      steps.push({ op: 'size', id: f.id, w: o.pw, h: o.ph }, { op: 'page', id: f.id, doc: paper, scale, look: o.look, colors: o.colors });
+      // cleared first: the paper ends inside the last device row (297 mm at 663 px: 937.7
+      // rows), and paper drawn over paper leaves that row darker than paper drawn once
+      steps.push({ op: 'size', id: f.id, w: o.pw, h: o.ph }, { op: 'clear', id: f.id }, { op: 'page', id: f.id, doc: paper, scale, look: o.look, colors: o.colors });
       if (page && page.bands && page.bands.length) { const bands = items.filter((it) => it.band).map((it) => it.band); if (bands.length) steps.push({ op: 'bands', id: f.id, bands, scale, colors: o.colors }); }
       if (page && page.strokes.length) steps.push({ op: 'words', id: f.id, ...ink(strokes(items)), ...pen });
       f.key = o.key;
@@ -671,7 +688,7 @@ export function createPageView(deps) {
       if (r === P.run && r.version[i] === ver) {
         r.written[i] = w; r.done = r.written.filter(Boolean).length;
         layouts().piece(r.id, i, w);
-        if (animateOn()) r.redoNext.add(i);       // the pen writes the new ink, once it is laid out
+        if (animateOn()) r.redoNext.set(i, ++P.posted);       // the pen writes the new ink, once it is laid out
         relayout();
       }
     } catch (e) {
@@ -767,7 +784,7 @@ export function createPageView(deps) {
       seed: kept ? prev.seed : fresh, bias: bias(), plan,
       written: map.map((j) => (j >= 0 ? prev.written[j] : undefined)), version: map.map((j) => (j >= 0 ? prev.version[j] || 0 : 0)), info: m.info,
       sizeByBias: m.entry.manifest.size_by_bias || null, start: performance.now(), done: kept, cancelled: false, workers: pool.size,
-      kept, asked: 0, prev: kept ? prev : null, redoNext: new Set(),
+      kept, asked: 0, prev: kept ? prev : null, redoNext: new Map(),
       pen: penState(on, kept ? Uint8Array.from(map, (j) => (j >= 0 ? 1 : 0)) : null),
     };
     const r = P.run;
@@ -869,7 +886,7 @@ export function createPageView(deps) {
     el.write.disabled = writing || !model();
     if (!writing) el.write.textContent = updating() ? 'Aktualisieren' : 'Schreiben';
     const pen = penOf();
-    if (el.now) el.now.hidden = !(engaged(pen) && pen.frontier);
+    if (el.now) el.now.hidden = !(engaged(pen) && pen.frontier && P.settled > 0);
     const pages = doc ? doc.pages.length : 0;
     const canSave = !writing && pages > 0 && !!r && doc.placed > 0;
     el.pdf.disabled = !canSave; el.share.disabled = !canSave;
@@ -882,8 +899,10 @@ export function createPageView(deps) {
       const parts = [['schreibt … ', false], [`${r.done} von ${total}`, true]];
       if (pages > 1) parts.push([` · Seite ${pages}`, false]);
       // the rate is measured: only once every engine has finished a piece does it mean anything
-      if (r.done >= Math.min(total, r.workers) && r.done < total) {
-        const s = ((performance.now() - r.start) / r.done) * (total - r.done) / 1000;
+      // (an update: on the pieces written in this run, not the ones kept)
+      const fresh = r.done - r.kept;
+      if (fresh >= Math.min(r.asked, r.workers) && fresh > 0 && r.done < total) {
+        const s = ((performance.now() - r.start) / fresh) * (total - r.done) / 1000;
         if (s < 50) parts.push([' · noch unter 1 Min.', true]);
         else parts.push([' · noch ', true], ['etwa ', false], [`${Math.max(1, Math.round(s / 60))} Min.`, true]);
       }
@@ -1041,7 +1060,7 @@ export function createPageView(deps) {
     sync();
   }
 
-    /** Page i drawn whole on the main thread at the size of its canvas (tests: what an
+  /** Page i drawn whole on the main thread at the size of its canvas (tests: what an
    *  incremental drawing must equal); shown: only what the pen has written so far, and
    *  the box of the stroke on its way ([x0, y0, x1, y1] device px) as c.pen. */
   function snapshot(i, { shown = false } = {}) {
@@ -1050,7 +1069,9 @@ export function createPageView(deps) {
     const ratio = Math.min(dpr(), Math.sqrt(MAX_PIXELS / (w * w * (PAGE.height / PAGE.width))));
     const pw = Math.round(w * ratio), l = look();
     const c = Object.assign(document.createElement('canvas'), { width: pw, height: Math.round(pw * PAGE.height / PAGE.width) });
-    let doc = P.doc;
+    // shown: the document of the last frame drawn (a newer layout may have come since)
+    let doc = shown && P.paintedDoc ? P.paintedDoc : P.doc;
+    const base = doc;
     const vis = shown && P.shown[i];
     if (vis && doc.pages[i]) {
       const page = doc.pages[i], list = itemsOf(page, { doc, pw, ph: c.height, look: l }).list.filter((_, k) => vis[k]);
@@ -1059,7 +1080,7 @@ export function createPageView(deps) {
       doc = { ...doc, pages: doc.pages.map((p, k) => (k === i ? part : p)) };
     }
     drawDocumentPage(c.getContext('2d'), doc, i, { scale: pw / PAGE.width, look: l, colors: lookColors(l) });
-    if (P.cur && P.cur.e.p === i) c.pen = itemsOf(P.doc.pages[i], { doc: P.doc, pw, ph: c.height, look: l }).list[P.cur.e.k].box;
+    if (shown && P.cur && P.cur.e.p === i) c.pen = itemsOf(base.pages[i], { doc: base, pw, ph: c.height, look: l }).list[P.cur.e.k].box;
     return c;
   }
 
@@ -1103,7 +1124,7 @@ export function createPageView(deps) {
          *  the document shown the same way (an update must equal a document written anew). */
         scratch: () => {
           if (!r || !d) return null;
-          const fresh = layoutDocument(r.plan, r.written, docSettings(), { gapXh: r.info.gapXh, sizeByBias: r.sizeByBias });
+          const fresh = layoutDocument(r.plan, r.written, docSettings(), { gapXh: r.info.gapXh, sizeByBias: r.sizeByBias, typical: typicalSize(r.written, FIRST_PIECES) });
           const words = (x) => JSON.stringify(x.pages.map((p) => [p.words, p.strokes.map((q) => Array.from(q.slice(0, 6)))]));
           return { same: words(fresh) === words(d), pages: fresh.pages.length };
         },

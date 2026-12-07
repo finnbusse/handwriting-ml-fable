@@ -142,8 +142,8 @@ async function pages(browser, server) {
   await page.click('#pg-write');
   let p = await progress(page);
   for (let k = 0; !p.writing && k < 50; k++) { await page.waitForTimeout(100); p = await progress(page); }
-  // the typical letter size is fixed once the first 12 pieces are there (document.js:
-  // TYPICAL_PIECES); before that the first page may be drawn anew, after it never
+  // the typical letter size is fixed once the first 4 pieces are there (pen.js:
+  // FIRST_PIECES); before that the first page may be drawn anew, after it never
   while (p.writing && p.done < 20) { await page.waitForTimeout(100); p = await progress(page); }
   const c1 = await counts(page);
   const later = p.total - p.done;

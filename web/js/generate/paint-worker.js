@@ -75,6 +75,7 @@ export function createPainter() {
       ctx.beginPath();
       ctx.rect(x, y - c.y, w, h);
       ctx.clip();
+      ctx.clearRect(x, y - c.y, w, h);            // the paper's last, partly covered row as drawn once
       drawDocumentPage(ctx, { ...doc, settings: { look }, pages: [] }, 0, { scale, look, colors, ink: false, offsetY: -c.y });
       if (bands.length) drawBands(ctx, bands, { scale, colors, offsetY: -c.y });
       steps.words(c, { words, styles, scale, look, colors, xh });
