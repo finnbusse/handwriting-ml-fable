@@ -43,7 +43,10 @@ export async function loadKernel(model, source = KERNEL_URL) {
   if (model.H !== H || model.K !== K || model.M !== M) throw fail('model', 'the kernel is built for 400 units, 10 window and 20 mixture components');
   const module = await compileKernel(source);
   let ex;
-  try { ex = (await WebAssembly.instantiate(module, {})).exports; } catch (e) { throw fail('file', `kernel.wasm: ${e.message || e}`); }
+  // A RangeError or RuntimeError here is the 14.8 MB memory the device would not give.
+  try { ex = (await WebAssembly.instantiate(module, {})).exports; } catch (e) {
+    throw fail(e instanceof RangeError || e instanceof WebAssembly.RuntimeError ? 'memory' : 'file', `kernel.wasm: ${e.message || e}`);
+  }
   const V = model.V, info = ex.hw_init(V);
   if (!info) throw fail(V > 256 ? 'model' : 'memory', `hw_init(${V}) failed`);
   const mem = ex.memory.buffer;           // allocated once in hw_init: the views below stay valid

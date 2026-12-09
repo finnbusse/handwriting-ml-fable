@@ -1,6 +1,7 @@
 // "Rechenkern" in Einstellungen: the choice and where it is kept, "Tempo messen", the
 // fallback to JavaScript with its reason (no SIMD, kernel.wasm missing or cut off, a failed
-// self-check), switching while a text is being written, and the kernel offline.
+// self-check), switching while a text is being written, two tabs, a measuring worker that
+// dies, a pool where only some engines run the kernel, and the kernel offline.
 // Needs the small test model in tests/engine/fixtures (not in git); without it the file is skipped.
 // SHOTS=<dir>: screenshots of the section go there (not into tests/web/screenshots).
 const fs = require('fs');
@@ -19,6 +20,7 @@ const REPO = `/${L.FAKE_USER}/handwriting-fable-model/resolve/main/`;
 const ENGINE = path.resolve(__dirname, '..', '..', 'web', 'js', 'engine');
 const KERNEL_JS = fs.readFileSync(path.join(ENGINE, 'kernel.js'), 'utf8');
 const WASM = fs.readFileSync(path.join(ENGINE, 'kernel.wasm'));
+const WORKER_JS = fs.readFileSync(path.join(ENGINE, 'worker.js'), 'utf8');
 
 const closers = [];
 async function modelRepo() {
@@ -163,6 +165,73 @@ async function fallback(browser, server, name, routes, reason) {
   await ctx.close();
 }
 
+// A choice made in another tab: shown there without a reload, its next text written with it.
+async function twoTabs(browser, server) {
+  const repo = await modelRepo();
+  const { page: a, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf: repo.handler });
+  await ready(a);
+  await writeZettel(a, 'Liebe Grüße');
+  await settings(a);
+  const b = await ctx.newPage();
+  await b.goto(server.url + '#/einstellungen');
+  await b.waitForFunction(() => window.__hwReady);
+  await b.click('#kn-list [data-kernel="wasm"]');
+  await L.until(async () => (await checked(a)) === 'wasm', 5000, 50).catch(() => {});
+  L.check('two tabs: the other tab shows the new choice without a reload', (await checked(a)) === 'wasm');
+  await b.close();
+  await schreiben(a);
+  const c0 = await counts(a);
+  await writeZettel(a, 'Viele Grüße');
+  const c1 = await counts(a);
+  L.check('two tabs: its next text is written with it', c1.wasm > c0.wasm && c1.js === c0.js, JSON.stringify([c0, c1]));
+  L.check('two tabs: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
+  await ctx.close();
+}
+
+// The worker of "Tempo messen" fails while it measures: the button comes back with a short line.
+async function benchDies(browser, server, name, instead) {
+  const repo = await modelRepo();
+  const routes = (ctx) => ctx.route(/\/js\/engine\/worker\.js$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript',
+    body: WORKER_JS.replace("self.postMessage({ type: 'bench', ...bench() })", instead) }));
+  const { page, ctx } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf: repo.handler, routes });
+  await ready(page);
+  await settings(page);
+  const t0 = Date.now();
+  await page.click('#kn-measure');
+  await L.until(async () => !(await page.isDisabled('#kn-measure')), 60000, 200).catch(() => {});
+  const line = (await page.textContent('#kn-speed')).trim();
+  L.check(`Tempo messen, ${name}: the button comes back, the line says it could not measure`, !(await page.isDisabled('#kn-measure')) && line === 'Das Messen hat nicht geklappt.', `${line} after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  await ctx.close();
+}
+
+// Two engines asked for the kernel, one fell back for memory: Schnell stays chosen, the note says how it is.
+async function partOfPool(browser, server) {
+  const repo = await modelRepo();
+  const routes = async (ctx) => {
+    await ctx.route(/\/js\/engine\/worker\.js\?short$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript',
+      body: WORKER_JS.replace('try { kernel = await loadKernel(model);', "try { throw Object.assign(new Error('short of memory'), { reason: 'memory' });") }));
+    await ctx.route(/\/fx\/model\.(json|bin)$/, (route) => route.fulfill({ status: 200, body: route.request().url().endsWith('json') ? JSON.stringify(MAN) : BIN }));
+  };
+  const { page, ctx } = await L.newApp(browser, server, { hash: '#/einstellungen', signedIn: true, hf: repo.handler, init: stored('wasm'), routes });
+  const st = await page.evaluate(async () => {
+    const c = await import('./js/generate/engine-client.js');
+    const man = await (await fetch('fx/model.json')).json(), buf = await (await fetch('fx/model.bin')).arrayBuffer();
+    window.__eng = [c.createEngine(man, buf, { kernel: 'wasm', follow: false }),
+      c.createEngine(man, buf, { kernel: 'wasm', follow: false, workerUrl: new URL('js/engine/worker.js?short', location.href) })];
+    await Promise.all(window.__eng.map((e) => e.ready));
+    return { status: await c.kernelStatus(), kernels: window.__eng.map((e) => e.kernel) };
+  });
+  L.check('part of a pool: still available, the part counted', st.status.ok && st.status.part && st.status.part.wasm === 1 && st.status.part.of === 2 && st.status.part.reason === 'memory' && st.kernels.join() === 'wasm,js', JSON.stringify(st));
+  await L.until(async () => (await note(page)) !== '', 5000, 50).catch(() => {});
+  const n = await note(page);
+  L.check('part of a pool: Schnell chosen, the note says so in one sentence', n === 'Schnell rechnet nur auf 1 von 2 Kernen, die übrigen mit Bisher: zu wenig Speicher.' && (await checked(page)) === 'wasm', n);
+  await page.evaluate(() => window.__eng[1].terminate());
+  await L.until(async () => (await note(page)) === '', 5000, 50).catch(() => {});
+  L.check('part of a pool: the note goes with the engine that fell back', (await note(page)) === '');
+  await page.evaluate(() => window.__eng[0].terminate());
+  await ctx.close();
+}
+
 async function offline(browser, server) {
   const repo = await modelRepo();
   const { page, ctx } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf: repo.handler, serviceWorkers: 'allow', init: stored('wasm') });
@@ -196,6 +265,10 @@ async function offline(browser, server) {
     await fallback(browser, server, 'kernel.wasm missing', (ctx) => ctx.route(/kernel\.wasm$/, (r) => r.fulfill({ status: 404, body: 'not found' })), 'die Datei lässt sich nicht laden');
     await fallback(browser, server, 'kernel.wasm cut off', (ctx) => ctx.route(/kernel\.wasm$/, (r) => r.fulfill({ status: 200, contentType: 'application/wasm', body: WASM.subarray(0, WASM.length >> 1) })), 'die Datei lässt sich nicht laden');
     await fallback(browser, server, 'self-check fails', kernelSource('CHECK_LIMIT = 1e-3', 'CHECK_LIMIT = -1'), 'die Selbstprüfung ist fehlgeschlagen');
+    await twoTabs(browser, server);
+    await benchDies(browser, server, 'an error', "(() => { throw new Error('bench broke'); })()");
+    await benchDies(browser, server, 'the worker gone', 'self.close()');
+    await partOfPool(browser, server);
     await offline(browser, server);
   } catch (e) {
     console.error(e);

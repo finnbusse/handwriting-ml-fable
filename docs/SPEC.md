@@ -494,8 +494,10 @@ reloaded.
 
 - Workers: `engine-client.js: createEnginePool`, hardwareConcurrency − 1, at
   most 4, 2 with deviceMemory ≤ 4 and 1 with ≤ 2; each worker holds its own
-  copy of the model, read on its own thread from one Blob of `model.bin` (with
-  Rechenkern Schnell also the kernel's 14.8 MB, 2.6).
+  copy of the model, read on its own thread from one Blob of `model.bin`.
+  With Rechenkern Schnell each worker also holds the kernel's 14.8 MB (2.6), so
+  the pool sized this way needs 15 MB more at 2 GB of deviceMemory (one engine),
+  30 MB at 4 GB (two) and at most 59 MB above that (four).
   Pieces are handed out in text order (the pen writes in that order, so the
   engines work ahead of it); piece i always gets
   `pieceSeed(seed, i, version)`, so one worker and several write identical pages
@@ -965,15 +967,23 @@ offsets, the stop rule (`Run.step`), trimming and judging (`Run.finish`,
   kernels and the same draws; the pen offsets must agree to 1e-3 (they agree to
   3.6e-6 on the test model, 1.6e-6 on a trained one). Where it fails, or WebAssembly
   SIMD is missing, or `kernel.wasm` cannot be fetched or compiled, the worker
-  computes in JavaScript and says why (`simd`, `file`, `model`, `memory`, `check`).
+  computes in JavaScript and says why (`simd`, `file`, `model`, `memory`, `check`;
+  `memory` also for an instantiate that fails with a RangeError or RuntimeError).
+- `kernel.wasm` computes the head only up to `y`, before its activations; the
+  softmax, exp and tanh of the head are applied in JavaScript (`Run.step`). The
+  bench builds (`hwsyn_f32.wasm`, `hwsyn_i16.wasm`, `-DHW_OUT`) also write them to
+  `out` for `bench.mjs`. Dropping them from the app's build changed no bit: y, the
+  whole recurrent state and phi were byte-identical to the build before over 5 426
+  and 5 331 steps of prompt pieces on the trained model at bias 0 and 0.8.
 - One run at a time per kernel: it holds the run's state (h, c, kappa, the window)
   in its own memory and the run's arrays are views of it; a run whose kernel has
   started another one throws instead of computing nonsense.
 - Equality (`tests/engine/engine.test.mjs --kernel`, `kernel.test.mjs`): the kernel
-  passes the reference checks of the JavaScript engine with the same tolerances;
-  kappa, which runs into the hundreds for components far off the text, is compared
-  relative to its size above 1 for both (float32 steps there are 3e-5; absolute, the
-  kernel is off by 3.1e-4 at a kappa of 618 against 1.1e-4 for JavaScript). On the
+  passes the reference checks of the JavaScript engine with the same tolerances,
+  except kappa, which runs into the hundreds for components far off the text: for
+  the kernel it is compared relative to its size above 1 (float32 steps there are
+  3e-5; absolute, the kernel is off by 3.1e-4 at a kappa of 618 against 1.1e-4 for
+  JavaScript), for JavaScript absolutely, as before the kernel. On the
   trained model at bias 1 the JavaScript engine itself parts from the reference in
   one of 29 pieces (a rounding flip; the kernel does not). Free-running, 330 pieces
   of the prompts at bias 0.8 and 330 at bias 0 with the app's attempts and fixed
@@ -998,10 +1008,18 @@ diesem Modell", "zu wenig Speicher", "die Selbstprüfung ist fehlgeschlagen") an
 the app writes with JavaScript. The choice lives in the engine client: engines
 and pools start their workers with it and, after a change, start them anew once
 no piece is queued or running for a whole task (the model is read again), so a
-text being written finishes with the kernel it started with. **Tempo messen**
-runs, in a worker of its own with the loaded model, a fixed piece and seed with
-both kernels in turns (40 steps each to warm up, then 4 × 100) and shows
-"Bisher 176 · Schnell 1 523 Schritte/s (8,7-mal)"; about 3 s on a server core.
+text being written finishes with the kernel it started with. A choice made in
+another tab of the app is followed at once (a `storage` event): its settings show
+it and its next text is written with it. Where only some of a pool's engines fell
+back, Schnell stays chosen and the note says so ("Schnell rechnet nur auf 3 von 4
+Kernen, die übrigen mit Bisher: zu wenig Speicher."); "nicht verfügbar" only when
+every engine that asked for the kernel fell back. **Tempo messen** runs, in a
+worker of its own with the loaded model, a fixed piece and seed with both kernels
+in turns: 40 steps each to warm up, then 5 turns of 250 ms each; it shows the
+median turn of each and the median of the turns' ratios, e.g. "Bisher 176 ·
+Schnell 1 523 Schritte/s (8,7-mal)"; about 3 s on a server core. It fails after
+30 s without an answer, or at once when its worker fails, with "Das Messen hat
+nicht geklappt."
 Technische Werte show the choice and how many pieces each kernel wrote.
 `kernel.js` and `kernel.wasm` are in the service worker's shell (offline tested).
 

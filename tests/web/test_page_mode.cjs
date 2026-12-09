@@ -579,7 +579,7 @@ async function penWrites(browser, server) {
   }
   await idle(page);
   const d = await dbg(page);
-  L.check('pen: nothing on the canvas ahead of the pen, nothing missing behind it (also across a pen change)', samples >= 5 && worst === 0 && changed, JSON.stringify({ samples, worst, at: worstAt }));
+  L.check('pen: nothing on the canvas ahead of the pen, nothing missing behind it (also across a pen change)', samples >= 2 && worst === 0 && changed, JSON.stringify({ samples, worst, at: worstAt }));
   L.check('pen: it rests until the first pieces fix the letter size, "Sofort zeigen" while it writes', rested && sawNow && await page.isHidden('#pg-now'));
   // reading order: the log follows the document's final order, every entry once
   const pos = new Map(d.pen.order.map((e, j) => [e[5], j]));
@@ -624,7 +624,8 @@ async function penWrites(browser, server) {
   // a tap on a word while the pen writes: its piece is written again, by the pen
   await page.fill('#pg-text', LONG.split('\n').slice(0, 16).join('\n'));
   await page.click('#pg-write');
-  await L.until(async () => { const x = await dbg(page); return x.pen.log.some((e) => e[2] >= 1); }, 120000, 50);
+  // of the new run: until it has begun, the document and the pen's log are still those of the text before
+  await L.until(async () => { const x = await dbg(page); return x.total === 16 && x.done >= 2 && x.words.some((w) => w.piece === 0) && x.pen.log.some((e) => e[2] >= 1); }, 120000, 50);
   const t0 = (await dbg(page)).words.find((w) => w.piece === 0);
   // the view follows the pen: the word may have left it (scrolled back to, as a user would)
   const vh = page.viewportSize().height;

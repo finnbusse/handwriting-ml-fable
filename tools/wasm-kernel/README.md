@@ -10,7 +10,10 @@ WebAssembly-Teil von LLVM, die Sprache ändert am Tempo nichts Messbares.
 - `hwsyn_kernel.c`: der Kern. `-DWQ=0` float32-Gewichte (das nutzt die App),
   `-DWQ=16` int16-Gewichte (nur gemessen, siehe unten).
 - `build.sh`: baut `../../web/js/engine/kernel.wasm` (float32, eingecheckt, die
-  App hat keinen Build-Schritt) und `hwsyn_i16.wasm`. Braucht clang mit dem
+  App hat keinen Build-Schritt; sie rechnet die Aktivierungen der Ausgabe in
+  JavaScript) sowie `hwsyn_f32.wasm` und `hwsyn_i16.wasm` mit `-DHW_OUT`, die
+  zusätzlich die Ausgabe nach den Aktivierungen schreiben, wie es `bench.mjs` und
+  `bench.html` lesen. Braucht clang mit dem
   Ziel wasm32 und wasm-ld, kein emscripten, keine libc. Mit einem Pfad als
   Argument baut es nur die float32-Datei dorthin.
   `tests/engine/kernel-build.test.mjs` baut neu und vergleicht Byte für Byte

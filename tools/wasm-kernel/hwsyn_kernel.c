@@ -8,10 +8,13 @@
 //   WQ = 0   float32, input-major rows of 1600                         z += x_j * W[j,:]        (15 MB / step)
 //   WQ = 16  int16, per-input-row scale, row pairs interleaved         pmaddwd-style i32x4.dot_i16x8_s
 //   WQ = 8   int8,  per-input-row scale, row pairs interleaved         i16x8.load8x8_s + i32x4.dot_i16x8_s
+//            (WQ = 8 is not built by build.sh: measured once, kept for comparison)
 // For WQ != 0 the activations h_j*scale_j are re-quantised every step to int16 fixed point (dynamic range),
 // products are exact integers; accumulation is float (WQ=16) or int32 (WQ=8).
 // The 3 pen-input rows and the V soft-window rows of every LSTM stay float32 ("side rows" R1..R3) and are
 // applied sparsely (only characters with window weight > PHI_EPS).
+// HW_OUT: hw_step also writes the head after its activations to out[] (the bench glue, hwsyn_wasm.mjs, reads
+// it); the app samples from y[] in JavaScript and builds without it.
 #include <wasm_simd128.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -70,7 +73,13 @@ static float st[STATE_N] __attribute__((aligned(16)));
 #define kappa (st + 6 * H)
 #define wv (st + 6 * H + KP)
 static float z[G] __attribute__((aligned(16)));
-static float out[NOUT + 3], y[NOUT + 3], phi[UMAX];   // y: the head before its activations (the app samples from it)
+static float y[NOUT + 3], phi[UMAX];   // y: the head before its activations (the app samples from it)
+#ifdef HW_OUT
+static float out[NOUT + 3];
+#define OUT_PTR (uint32_t)out
+#else
+#define OUT_PTR 0u
+#endif
 static int32_t text[UMAX];
 static int U;
 static uint32_t info[32];
@@ -125,11 +134,7 @@ static inline void side_rows(const float* restrict R, float x0, float x1, float 
 static void dense(const float* restrict D, const float* restrict S, const float* restrict x, int n) {
   (void)S;
   for (int j = 0; j < n; j += 8) {
-#ifdef CACHETEST /* diagnostic: reuse the same 8 rows (51 KB, cache resident) -> compute-bound speed */
-    const float* w = D;
-#else
     const float* w = D + (size_t)j * G;
-#endif
     v128_t x0 = F4(x[j]), x1 = F4(x[j + 1]), x2 = F4(x[j + 2]), x3 = F4(x[j + 3]);
     v128_t x4 = F4(x[j + 4]), x5 = F4(x[j + 5]), x6 = F4(x[j + 6]), x7 = F4(x[j + 7]);
     for (int i = 0; i < G; i += 4) {
@@ -233,15 +238,15 @@ EXPORT(hw_init) uint32_t* hw_init(int v) {
   uint32_t t[] = {WQ, (uint32_t)V, (uint32_t)R1, (uint32_t)R2, (uint32_t)R3, (uint32_t)D1, (uint32_t)D2, (uint32_t)D3,
                   (uint32_t)S1, (uint32_t)S2, (uint32_t)S3, (uint32_t)B1, (uint32_t)B2, (uint32_t)B3,
                   (uint32_t)P1, (uint32_t)P2, (uint32_t)P3, (uint32_t)WW, (uint32_t)WB, (uint32_t)WM, (uint32_t)BM,
-                  (uint32_t)text, (uint32_t)out, (uint32_t)phi, (uint32_t)kappa, (uint32_t)st, UMAX, STATE_N, (uint32_t)y};
+                  (uint32_t)text, OUT_PTR, (uint32_t)phi, (uint32_t)kappa, (uint32_t)st, UMAX, STATE_N, (uint32_t)y};
   for (unsigned i = 0; i < sizeof(t) / 4; i++) info[i] = t[i];
   hw_reset();
   return info;
 }
 
 // One generation step. Input: previous point (normalised dx, dy, pen-up) and the sampling bias.
-// Output buffer: [pi(20) softmaxed | mu1(20) mu2(20) | sd1(20) sd2(20) | rho(20) | eos], phi[0..U);
-// y holds the same before the activations and the bias: [pi logits | mu | sd | ro | eos logit]
+// Output: y = the head before the activations and the bias [pi logits | mu | sd | ro | eos logit], phi[0..U);
+// with HW_OUT also out = [pi(20) softmaxed | mu1(20) mu2(20) | sd1(20) sd2(20) | rho(20) | eos].
 EXPORT(hw_step) void hw_step(float x0, float x1, float x2, float bias) {
   // ---- LSTM 1 (window vector of the previous step)
   copy(z, B1, G);
@@ -281,6 +286,7 @@ EXPORT(hw_step) void hw_step(float x0, float x1, float x2, float bias) {
   // ---- mixture head on [h1 | h2 | h3]
   for (int r = 0; r < NOUT; r++) y[r] = dot(WM + r * 3 * H, hh, 3 * H) + BM[r];
   y[NOUT] = y[NOUT + 1] = y[NOUT + 2] = 0;
+#ifdef HW_OUT
   float mx = -1e30f, b1 = 1.0f + bias, sum = 0, yb[M];
   for (int k = 0; k < M; k++) { yb[k] = y[k] * b1; if (yb[k] > mx) mx = yb[k]; }
   for (int k = 0; k < M; k += 4) ST(out + k, exp_ps(SUB(LD(yb + k), F4(mx))));
@@ -292,4 +298,7 @@ EXPORT(hw_step) void hw_step(float x0, float x1, float x2, float bias) {
   for (int k = 5 * M; k < 6 * M; k += 4) ST(out + k, tanh_ps(LD(y + k)));
   float eo[4]; ST(eo, sigmoid_ps(F4(y[6 * M])));
   out[6 * M] = eo[0];
+#else
+  (void)bias;                                   // the app applies the bias in JavaScript (engine.js: step)
+#endif
 }

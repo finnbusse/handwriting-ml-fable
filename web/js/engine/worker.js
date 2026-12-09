@@ -7,7 +7,7 @@
 //   <- { type: 'done', id, result: { text, points, count, ok, problems, finished, attempt, missingDots, ms } }
 //   -> { type: 'cancel' }                                       (the current and queued pieces are dropped)
 //   -> { type: 'bench' }                                        ("Tempo messen": the same steps with both computations)
-//   <- { type: 'bench', js, wasm }                              (steps a second; wasm null without the kernel)
+//   <- { type: 'bench', js, wasm, ratio }                       (steps a second; wasm and ratio null without the kernel)
 //   <- { type: 'error', id?, message }
 import { HandwritingModel, makeRandom } from './engine.js';
 import { loadKernel, checkKernel } from './kernel.js';
@@ -52,28 +52,33 @@ async function write({ id, text, bias = 0.8, seed, tries }) {
 }
 
 // "Tempo messen": a fixed piece and seed, the two computations in turns (A, B, A, B ...)
-// so that a busy device slows both alike.  4 x 100 steps each after 40 to warm up: the
-// whole measurement, the model read in a fresh worker included, took 3.3 s in Chromium on
-// a server core (JavaScript 176 steps a second).
-const BENCH_TEXT = 'Heute ist ein schöner', BENCH_ROUNDS = 4, BENCH_STEPS = 100, BENCH_WARM = 40;
+// so that a busy device slows both alike.  Each turn runs for a fixed time and the median
+// turn counts, so one pause of the scheduler or the garbage collector does not halve the
+// figure (with 4 x 100 steps the ratio went 9.2, 4.8, 8.6 in three clicks).  The ratio is
+// the median of the turns' ratios: two turns side by side share the load of the moment.
+// 5 turns of 250 ms each: 2.5 s of measuring, about 3 s with the model read in a fresh worker.
+const BENCH_TEXT = 'Heute ist ein schöner', BENCH_TURNS = 5, BENCH_MS = 250, BENCH_WARM = 40;
 
 function bench() {
   const kernels = kernel ? [null, kernel] : [null];
-  const time = kernels.map(() => 0);
   const runs = kernels.map(() => null), random = kernels.map(() => makeRandom(1));
-  const steps = (j, n) => {
-    const t0 = performance.now();
-    for (let i = 0; i < n; i++) {
-      if (!runs[j] || runs[j].done) runs[j] = model.begin(BENCH_TEXT, { bias: 0.8, kernel: kernels[j] });
-      const r = random[j];
-      runs[j].step(r.uniform(), r.normal(), r.normal(), r.uniform());
-    }
-    return performance.now() - t0;
+  const rates = kernels.map(() => []);
+  const step = (j) => {
+    if (!runs[j] || runs[j].done) runs[j] = model.begin(BENCH_TEXT, { bias: 0.8, kernel: kernels[j] });
+    const r = random[j];
+    runs[j].step(r.uniform(), r.normal(), r.normal(), r.uniform());
   };
-  kernels.forEach((_, j) => steps(j, BENCH_WARM));
-  for (let k = 0; k < BENCH_ROUNDS; k++) kernels.forEach((_, j) => { time[j] += steps(j, BENCH_STEPS); });
-  const rate = (j) => Math.round(BENCH_ROUNDS * BENCH_STEPS / (time[j] / 1000));
-  return { js: rate(0), wasm: kernel ? rate(1) : null };
+  const turn = (j) => {
+    const t0 = performance.now();
+    let n = 0, ms;
+    do { step(j); n++; } while ((ms = performance.now() - t0) < BENCH_MS);
+    return n / (ms / 1000);
+  };
+  kernels.forEach((_, j) => { for (let i = 0; i < BENCH_WARM; i++) step(j); });
+  for (let k = 0; k < BENCH_TURNS; k++) kernels.forEach((_, j) => rates[j].push(turn(j)));
+  const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1];
+  if (!kernel) return { js: Math.round(median(rates[0])), wasm: null, ratio: null };
+  return { js: Math.round(median(rates[0])), wasm: Math.round(median(rates[1])), ratio: median(rates[1].map((r, k) => r / rates[0][k])) };
 }
 
 // Pieces wait in order behind the model being read.

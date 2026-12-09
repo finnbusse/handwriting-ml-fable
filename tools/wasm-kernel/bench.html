@@ -38,7 +38,7 @@ async function run() {
     model = randomModel(90, 7); const r = mulberry32(99); codes = Int32Array.from({ length: 60 }, () => 1 + Math.floor(r() * 89));
   }
   const results = [];
-  const specs = [['wasm', 'hwsyn_i16.wasm'], ['wasm', '../../web/js/engine/kernel.wasm'], ['js', 'axpy8']];
+  const specs = [['wasm', 'hwsyn_i16.wasm'], ['wasm', 'hwsyn_f32.wasm'], ['js', 'axpy8']];
   for (const [kind, what] of specs) {
     await tick();
     try {

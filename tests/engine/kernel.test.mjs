@@ -90,6 +90,9 @@ check(await reasonOf(loadKernel({ ...model, H: 512 }, wasm)) === 'model', 'anoth
 check(await reasonOf(loadKernel(withAlphabet(300), wasm)) === 'model', 'an alphabet over 256: reason "model"');
 check(await reasonOf(compileKernel(wasm.subarray(0, wasm.length >> 1))) === 'file', 'a file cut off: reason "file"');
 check(await reasonOf(compileKernel(new URL('./missing.wasm', KERNEL_URL))) === 'file', 'a missing file: reason "file"');
+// instantiate failing at run time (the way a device short of memory fails it): a module whose start traps
+const trap = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 8, 1, 0, 10, 5, 1, 3, 0, 0, 11]));
+check(await reasonOf(loadKernel(model, trap)) === 'memory', 'instantiate fails at run time: reason "memory"');
 const realValidate = WebAssembly.validate;
 WebAssembly.validate = () => false;                     // a browser without SIMD
 check(!simdSupported() && await reasonOf(compileKernel(wasm)) === 'simd', 'no SIMD: reason "simd"');

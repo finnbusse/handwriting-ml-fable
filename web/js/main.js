@@ -420,8 +420,10 @@ async function renderKernel() {
     if (on && !ic) b.insertAdjacentHTML('beforeend', '<svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>');
     if (!on && ic) ic.remove();
   }
-  $('kn-note').hidden = st.ok;
-  $('kn-note').textContent = st.ok ? '' : `Schnell ist auf diesem Gerät nicht verfügbar: ${KERNEL_WHY[st.reason] || KERNEL_WHY.file}.`;
+  const why = (r) => KERNEL_WHY[r] || KERNEL_WHY.file;
+  $('kn-note').textContent = !st.ok ? `Schnell ist auf diesem Gerät nicht verfügbar: ${why(st.reason)}.`
+    : st.part && use === 'wasm' ? `Schnell rechnet nur auf ${st.part.wasm} von ${st.part.of} Kernen, die übrigen mit Bisher: ${why(st.part.reason)}.` : '';
+  $('kn-note').hidden = !$('kn-note').textContent;
 }
 
 function wireKernel() {
@@ -441,7 +443,7 @@ function wireKernel() {
       const r = await measureSpeed();
       if (!r) out.textContent = 'Zuerst ein Modell laden, unter Schreiben.';
       else if (!r.wasm) out.textContent = `Bisher ${num(r.js)} Schritte/s · Schnell nicht verfügbar`;
-      else out.textContent = `Bisher ${num(r.js)} · Schnell ${num(r.wasm)} Schritte/s (${(r.wasm / r.js).toFixed(1).replace('.', ',')}-mal)`;
+      else out.textContent = `Bisher ${num(r.js)} · Schnell ${num(r.wasm)} Schritte/s (${(r.ratio || r.wasm / r.js).toFixed(1).replace('.', ',')}-mal)`;
     } catch (e) {
       console.error(e);
       out.textContent = 'Das Messen hat nicht geklappt.';

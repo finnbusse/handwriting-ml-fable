@@ -24,7 +24,8 @@ let failures = 0;
 const check = (ok, msg) => { if (!ok) { failures++; console.log('FAIL', msg); } };
 const maxDiff = (a, b) => { let m = 0; for (let i = 0; i < Math.min(a.length, b.length); i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
 // kappa (the window's position) runs into the hundreds for components far off the text,
-// where one float32 step is 3e-5: compared relative to its size above 1.
+// where one float32 step is 3e-5: for the kernel compared relative to its size above 1 (off
+// by 3.05e-4 at kappa 618 on a trained model); JavaScript stays checked absolutely.
 const maxDiffRel = (a, b) => { let m = 0; for (let i = 0; i < Math.min(a.length, b.length); i++) m = Math.max(m, Math.abs(a[i] - b[i]) / Math.max(1, Math.abs(b[i]))); return m; };
 
 // 1. text normalisation and encoding
@@ -52,7 +53,7 @@ for (const s of all) {
     worst = Math.max(worst, d);
     if (t < (s.trace?.length ?? 0)) {
       const tr = s.trace[t];
-      worstTrace = Math.max(worstTrace, maxDiff(run.phi, tr.phi), maxDiffRel(run.kappa, tr.kappa), maxDiff(run.mix.pi, tr.pi),
+      worstTrace = Math.max(worstTrace, maxDiff(run.phi, tr.phi), (useKernel ? maxDiffRel : maxDiff)(run.kappa, tr.kappa), maxDiff(run.mix.pi, tr.pi),
         maxDiff(run.h1.subarray(0, 8), tr.h1_head), maxDiff(run.h3.subarray(0, 8), tr.h3_head), Math.abs(run.last.pEos - tr.p_eos));
       check(run.last.component === tr.component, `component at step ${t} of ${JSON.stringify(s.text)}`);
     }
