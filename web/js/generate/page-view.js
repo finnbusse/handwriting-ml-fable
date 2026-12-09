@@ -62,7 +62,7 @@ export function createPageView(deps) {
   const $ = (id) => document.getElementById(id);
   const el = {
     stage: $('pg-stage'), pages: $('pg-pages'), empty: $('pg-empty'), pick: $('pg-pick'), redo: $('pg-redo'),
-    text: $('pg-text'), write: $('pg-write'), cancel: $('pg-cancel'),
+    text: $('pg-text'), write: $('pg-write'), cancel: $('pg-cancel'), restart: $('pg-restart'),
     busy: $('pg-busy'), busyText: $('pg-busy-text'), info: $('pg-info'), bar: $('pg-bar'), fill: $('pg-fill'),
     pdf: $('pg-pdf'), share: $('pg-share'), note: $('pg-note'), chars: $('pg-chars'),
     textLayer: $('pg-textlayer'), detected: $('pg-detected'), unwrap: $('pg-unwrap'), animate: $('pg-animate'), now: $('pg-now'),
@@ -71,7 +71,7 @@ export function createPageView(deps) {
     settings: { ...PAGE_DEFAULTS },
     visible: false, active: false,
     pool: null, poolSha: null,
-    run: null,            // { id, token, text, seed, bias, plan, written, version, info, sizeByBias, start, done, cancelled, pen, prev }
+    run: null,            // { id, token, text, seed, bias, plan, written, version, info, sizeByBias, start, done, cancelled, halt, pen, prev }
     view: null,           // the run whose document is shown (an update shows the one before until its own is laid out)
     doc: null, order: [], settled: 0, phase: 'idle', rewriting: new Set(), pick: null, follow: true, watching: false,
     lay: null, laying: false, again: false, waiters: [], posted: 0,   // the layout worker, one request at a time
@@ -114,7 +114,12 @@ export function createPageView(deps) {
     try {
       const again = preparePiece(await pool.writePiece({ ...job, first: true, seed: (seed ^ RETRY_SALT) >>> 0 }), r.info.xhModel);
       return again.flags.length < w.flags.length ? again : w;
-    } catch (_) { return w; }          // cancelled or failed: the first attempt stands
+    } catch (e) {
+      // stopped: the piece counts as not written, so that "Fortsetzen" writes both attempts
+      // again and keeps what a run never paused keeps; failed: the first attempt stands
+      if (e && e.cancelled) throw e;
+      return w;
+    }
   }
 
   // ---------- layout ----------
@@ -169,10 +174,13 @@ export function createPageView(deps) {
       r.redoNext.delete(i);
       // a rewritten piece the pen has passed is written by the pen again (what of it stays
       // as it was, a check box before it, stays on the page); one still ahead of it is
-      // written in its turn
-      const f = r.pen.frontier;
-      if (!f || i < f.q) r.pen.redo.set(i, new Set(old.filter((e) => e.owner === i).map((e) => e.key)));
-      else if (i === f.q) r.pen.frontier = { q: i, k: 0 };
+      // written in its turn; paused, the piece the pen stands in is written now, whole (else
+      // its shown part would vanish until "Fortsetzen"), and the pen goes on after it
+      const f = r.pen.frontier, halted = r.halt && P.phase !== 'writing';
+      if (!f || i < f.q || (halted && i === f.q)) {
+        r.pen.redo.set(i, new Set(old.filter((e) => e.owner === i && (!f || i < f.q || e.rank < f.k)).map((e) => e.key)));
+        if (f && i === f.q) r.pen.frontier = { q: i, k: Infinity };
+      } else if (i === f.q) r.pen.frontier = { q: i, k: 0 };
     }
     P.done.clear();
     sync();
@@ -361,7 +369,10 @@ export function createPageView(deps) {
     let waiting = 0;
     for (const e of P.G) if (!shownBy(pen, e) && (pen.redo.has(e.owner) || (!pen.frontier || e.need <= P.settled))) waiting += e.pts;
     if (pen.cur) waiting -= pen.cur.pos;
-    const finishing = P.phase !== 'writing' && !P.rewriting.size;
+    // paused: the stroke on its way is finished and a rewritten piece written, nothing else
+    const halt = paused();
+    const may = (e) => !halt || pen.redo.has(e.owner) || (!!pen.cur && pen.cur.key === e.key && pen.cur.pos > 0);
+    const finishing = !halt && P.phase !== 'writing' && !P.rewriting.size;
     if (!finishing) pen.end = null; else if (pen.end === null) pen.end = now + 1000 * FINISH_S;
     // while the engines write: what waits and what is still to come (at the points per piece
     // laid out so far) spread over the time until the last piece, at the rate measured in
@@ -376,7 +387,7 @@ export function createPageView(deps) {
     pen.v = want > pen.v ? pen.v + (want - pen.v) * Math.min(1, dt / SPEEDUP_S) : want;
     const v = Math.max(PEN_PPS, pen.v, finishing ? want : 0);
     let adv = v * dt;
-    for (let e = nextEntry(pen); e && adv > 0; e = nextEntry(pen)) {
+    for (let e = nextEntry(pen); e && adv > 0 && may(e); e = nextEntry(pen)) {
       if (!pen.cur || pen.cur.key !== e.key) pen.cur = { key: e.key, pos: 0 };
       const left = e.pts - pen.cur.pos;
       if (adv < left) { pen.cur.pos += adv; break; }
@@ -385,7 +396,7 @@ export function createPageView(deps) {
     }
     for (const [piece, rd] of pen.redo) if (!P.rewriting.has(piece) && !P.G.some((e) => e.owner === piece && !rd.has(e.key))) pen.redo.delete(piece);
     const e = nextEntry(pen);
-    if (!e) {
+    if (!e || !may(e)) {
       pen.cur = null;
       // nothing more will come: the pen is done, everything laid out is shown
       if (pen.frontier && finishing && !P.laying && !P.stale && !P.run.redoNext.size) { pen.frontier = null; P.finished = true; }
@@ -468,7 +479,7 @@ export function createPageView(deps) {
     // once a stroke, and about eight times a second while the writer has let go of the view
     const look = performance.now();
     if (!cur || !P.followed || P.followed !== cur.e.key || (!P.follow && P.watching && look - hand.seen > 120)) { P.followed = cur && cur.e.key; hand.seen = look; follow(cur, o); }
-    if (engaged(pen) && (cur || nextEntry(pen) || (P.phase !== 'writing' && !P.rewriting.size))) schedule();
+    if (engaged(pen) && (paused() ? cur || pen.redo.size > 0 : cur || nextEntry(pen) || (P.phase !== 'writing' && !P.rewriting.size))) schedule();
   }
 
   /** The stroke on its way: the box under it kept (or put back, keep), then the stroke as far
@@ -619,6 +630,7 @@ export function createPageView(deps) {
    *  when it is above the view, as after an update), until the writer scrolls. */
   function follow(cur, o) {
     if (!(P.follow || P.watching) || !P.doc || !P.doc.pages.length) return;
+    if (paused()) return;        // paused, nothing moves by itself, a word rewritten by a tap neither
     let pi, mm;
     if (cur) { pi = cur.e.p; mm = itemsOf(P.doc.pages[pi], o).list[cur.e.k].box[3] / (o.pw / PAGE.width); }
     else if (P.phase === 'writing' && !engaged(penOf())) {
@@ -754,16 +766,19 @@ export function createPageView(deps) {
   }
 
   // a run from the click to its last piece; a second click meanwhile does nothing
+  // anew: "Neu schreiben" beside "Fortsetzen", everything anew with a new seed
   let running = false;
-  async function write() {
+  async function write(anew = false) {
     if (running) return;
     running = true;
-    try { await run(); } finally { running = false; }
+    try { await run(anew); } finally { running = false; }
   }
 
-  async function run() {
+  async function run(anew) {
     const m = model();
     if (!m || P.phase === 'writing') return;
+    const how = anew ? 'new' : next();
+    if (how === 'continue') { await resume(P.run, m); return; }
     const fresh = (Math.random() * 2 ** 32) >>> 0;      // the seed of a new document, drawn at the click
     const text = textNow();
     const src = source(text);
@@ -788,7 +803,7 @@ export function createPageView(deps) {
     // written by the same model with the same Lesbarkeit.  Only the others are written.
     const prev = P.run, sha = m.entry.manifest.sha256;
     const map = plan.pieces.map(() => -1);
-    if (updating() && prev.sha === sha && prev.bias === bias()) {
+    if (how === 'update' && prev.sha === sha && prev.bias === bias()) {
       const old = new Map(), seen = new Map();
       prev.plan.pieces.forEach((p, j) => { if (!old.has(p.text)) old.set(p.text, []); old.get(p.text).push(j); });
       plan.pieces.forEach((p, i) => {
@@ -824,9 +839,33 @@ export function createPageView(deps) {
     layouts().start(r.id, plan, { gapXh: m.info.gapXh, sizeByBias: r.sizeByBias }, kept ? { from: prev.id, map } : {});
     if (prev && !kept) layouts().drop(prev.id);
     relayout();
+    await writeRest(r, pool, mine);
+  }
+
+  /** "Fortsetzen": the paused run goes on where it stopped, with its seed, its layout and its
+   *  pen; the engines get the pieces still missing, in text order.  A piece's ink depends only
+   *  on its seed and the letter size only on the first pieces, so the document comes out as
+   *  the same run never paused. */
+  async function resume(r, m) {
+    const mine = ++token;
+    const pool = ensurePool(m);
+    if (matchMedia('(pointer: coarse)').matches) el.text.blur();
+    note('');
+    // kept: the pieces there before this stretch (the pen's pace and the time left are
+    // measured on the ones written now)
+    Object.assign(r, { token: mine, halt: false, cancelled: false, dropped: false, start: performance.now(), kept: r.done, asked: 0, workers: pool.size });
+    P.phase = 'writing'; followOn();
+    sync();
+    schedule();
+    await writeRest(r, pool, mine);
+  }
+
+  /** The pieces of run r not written yet go to the engines; what is the case afterwards: a
+   *  finished document, or a paused one (stopped, or an engine failed). */
+  async function writeRest(r, pool, mine) {
     const jobs = [];
-    plan.pieces.forEach((p, i) => {
-      if (map[i] >= 0 || r.cancelled) return;
+    r.plan.pieces.forEach((p, i) => {
+      if (r.written[i] || r.cancelled) return;
       r.asked++;
       jobs.push(writeChecked(pool, r, i, pieceSeed(r.seed, i, 0), false).then((w) => {
         if (r !== P.run || r.version[i]) return;            // replaced meanwhile by a rewrite
@@ -844,10 +883,11 @@ export function createPageView(deps) {
     const outcome = await Promise.allSettled(jobs);
     if (mine !== token) return;
     const failed = outcome.find((o) => o.status === 'rejected' && !(o.reason && o.reason.cancelled));
-    if (r.prev && (failed || r.cancelled)) {
-      // an update that did not finish: the document before it stays as it was
+    if (r.prev && (failed || r.cancelled) && P.view !== r) {
+      // an update stopped before anything of it is shown: the document before it stays as it
+      // was (once shown, the new document stays and is paused like any other)
       if (failed) { console.error(failed.reason); pool.terminate(); if (P.pool === pool) { P.pool = null; P.poolSha = null; } }
-      note(failed ? 'Beim Aktualisieren ist etwas schiefgegangen. Die Seiten bleiben, wie sie waren.' : 'Abgebrochen. Die Seiten bleiben, wie sie waren.');
+      note(failed ? 'Beim Aktualisieren ist etwas schiefgegangen. Die Seiten bleiben, wie sie waren.' : 'Angehalten. Die Seiten bleiben, wie sie waren.');
       layouts().drop(r.id);
       P.run = r.prev;
       if (P.view !== r.prev) {
@@ -870,10 +910,9 @@ export function createPageView(deps) {
       pool.terminate();
       if (P.pool === pool) { P.pool = null; P.poolSha = null; }
       note('Beim Schreiben ist etwas schiefgegangen. Was bis dahin geschrieben ist, bleibt stehen.');
-    } else if (r.cancelled) {
-      const kept = P.doc && P.doc.placed ? ' Was schon geschrieben ist, bleibt stehen.' : '';
-      note(`${r.dropped ? 'Abgebrochen, auch das Neuschreiben.' : 'Abgebrochen.'}${kept}`);
-    }
+    } else if (r.cancelled && r.dropped) note('Das Neuschreiben ist abgebrochen.');
+    // stopped or failed with pieces missing: paused, "Fortsetzen" writes them
+    r.halt = (!!failed || r.cancelled) && r.done < r.plan.pieces.length;
     if (r.prev) { layouts().drop(r.prev.id); r.prev = null; }
     r.ms = performance.now() - r.start;
     P.phase = 'idle';
@@ -898,13 +937,25 @@ export function createPageView(deps) {
   const textNow = () => String(el.text.value || '').replace(/\r\n?/g, '\n');
   /** A document is shown and its text has changed since: "Aktualisieren" writes what changed. */
   const updating = () => !!(P.run && P.view === P.run && P.doc && P.doc.placed > 0 && (textNow() !== P.run.text || P.settings.format !== P.run.format));
+  /** The run shown was stopped (or an engine failed) with pieces missing. */
+  const paused = () => !!(P.run && P.run.halt && P.phase !== 'writing' && P.view === P.run);
+  /** What the main button does: 'continue' a paused document ("Fortsetzen"), 'update' a shown
+   *  one whose text changed ("Aktualisieren"), else 'new'.  A paused document whose model or
+   *  Lesbarkeit changed is written anew: the ink cannot be mixed. */
+  function next() {
+    const r = P.run, m = model();
+    if (paused() && !(m && r.sha === m.entry.manifest.sha256 && r.bias === bias())) return 'new';
+    if (updating()) return 'update';
+    return paused() && textNow() === r.text && P.settings.format === r.format ? 'continue' : 'new';
+  }
 
   function sync() {
     const writing = P.phase === 'writing';
     const r = P.run, doc = P.doc;
     el.write.hidden = writing; el.cancel.hidden = !writing;
     el.write.disabled = writing || !model();
-    if (!writing) el.write.textContent = updating() ? 'Aktualisieren' : 'Schreiben';
+    if (!writing) el.write.textContent = { continue: 'Fortsetzen', update: 'Aktualisieren', new: 'Schreiben' }[next()];
+    if (el.restart) el.restart.hidden = writing || !paused() || next() === 'new';   // no twin of "Schreiben"
     const pen = penOf();
     if (el.now) el.now.hidden = !(engaged(pen) && pen.frontier && P.settled > 0);
     const pages = doc ? doc.pages.length : 0;
@@ -928,6 +979,8 @@ export function createPageView(deps) {
       }
       el.busyText.replaceChildren(...parts.map(([t, short]) => { const e = document.createElement('span'); e.textContent = t; if (!short) e.className = 'pg-long'; return e; }));
       el.fill.style.width = `${(100 * r.done) / total}%`;
+    } else if (paused()) {
+      info = `Angehalten · ${r.done} von ${r.plan.pieces.length}`;
     } else if (r && doc && doc.placed) {
       info = `${pages === 1 ? '1 Seite' : `${pages} Seiten`} · Ein Wort antippen, um es neu schreiben zu lassen.`;
     }
@@ -1052,8 +1105,13 @@ export function createPageView(deps) {
     el.animate.addEventListener('change', () => { P.settings.animate = el.animate.checked; save(); if (!el.animate.checked) penFinish(); });
     el.now.addEventListener('click', penFinish);
     el.share.hidden = !canShareFiles();
-    el.write.addEventListener('click', write);
-    el.cancel.addEventListener('click', cancel);
+    el.write.addEventListener('click', () => write());
+    if (el.restart) el.restart.addEventListener('click', () => write(true));
+    // Lesbarkeit is read when writing starts: a paused document written with another can only
+    // be written anew, and the button says so
+    if ($('gen-bias')) $('gen-bias').addEventListener('input', () => setTimeout(sync));
+    // "Anhalten" takes the place of "Fortsetzen": the second click of a double tap is not a pause
+    el.cancel.addEventListener('click', (e) => { if (e.detail < 2) cancel(); });
     el.text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); write(); } });
     // maxlength cuts a long paste without a word: say so
     el.text.addEventListener('input', () => { note(el.text.maxLength > 0 && el.text.value.length >= el.text.maxLength ? `Der Text ist auf ${el.text.maxLength.toLocaleString('de-DE')} Zeichen gekürzt.` : ''); autosize(); save(); detectSoon(); sync(); });
@@ -1133,6 +1191,7 @@ export function createPageView(deps) {
             log: pen ? pen.log.slice() : [], cur: P.cur ? [P.cur.e.p, P.cur.e.i, Math.floor(P.cur.pos)] : null,
             order: d && pen && drawing(d) ? buildG(drawing(d)).map((e) => [e.p, e.i, e.owner, e.need, shownBy(pen, e) ? 1 : 0, e.key]) : [],
             showing: P.view === r, follow: P.follow, asked: r ? r.asked : 0, kept: r ? r.kept : 0, label: el.write.textContent, now: !el.now.hidden,
+            paused: paused(), stop: el.cancel.hidden ? null : el.cancel.textContent.trim(), restart: el.restart ? !el.restart.hidden : false,
             canon: P.frames.map((f) => !!f.canon),
           };
         })(),

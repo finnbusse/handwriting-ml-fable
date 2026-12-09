@@ -441,7 +441,7 @@ reloaded.
   px), scrolling inside itself; the pages on the right (at most 880 px wide, centred),
   scrolling inside their column; the page itself does not scroll. One bar runs under
   both: under the text a switch that hides it, Formatierung, the detected format (it
-  wraps out of sight where the half is too narrow) and Schreiben / Abbrechen at its right
+  wraps out of sight where the half is too narrow) and Schreiben / Anhalten at its right
   end; under the pages the status line, Stil, Teilen, PDF herunterladen. Formatierung
   and Stil open over their own half, above the bar, without moving anything, and scroll
   inside themselves; Stil there puts one option under the other where its half is
@@ -516,7 +516,7 @@ reloaded.
   laid over the page (CSS `mix-blend-mode`), not drawn. The status reads
   "schreibt … 26 von 79 · Seite 2 · noch etwa 2 Min." with a bar; the time left
   is (time so far / pieces done) × pieces left, shown once every worker has
-  finished one piece. "Abbrechen" stops all workers; what is written stays.
+  finished one piece. "Anhalten" stops all workers; what is written stays (below).
 - The pen ("Schreiben zeigen", a switch in Erweitert, stored with the page settings
   as `animate`; on by default, off while the system asks for reduced motion and the
   writer has not switched it on). The pages show only what the pen has written, in
@@ -573,10 +573,31 @@ reloaded.
   laid out from kept and new ink together, exactly as one written anew from those inks
   (tested). The document before stays on the screen until the new one's letter size is
   fixed; with the pen, the kept ink is there at once and the pen writes the new pieces.
-  "Abbrechen" during an update leaves the document before as it was. The same text
-  again ("Schreiben") writes everything anew with a new seed. Kept ink is the previous
+  An update stopped before anything of it is shown leaves the document before as it was;
+  once shown, the new document stays and is paused. The same text again ("Schreiben")
+  writes everything anew with a new seed. Kept ink is the previous
   document only: about 300 bytes of points per character, so at most about 12 MB for
   the field's 40 000 characters, on the page and again in the layout worker.
+- Anhalten / Fortsetzen: while a run writes, the stop button says "Anhalten". It stops
+  the engines (a piece on its way, also its second attempt in `writeChecked`, counts as
+  not written) and the pen, which finishes the stroke it is on and rests; what is on the
+  page stays as it is, and what the engines wrote ahead of the pen stays unshown. An
+  engine that fails for good pauses the run too (its message stays). Paused, the status
+  says "Angehalten · 12 von 21", the main button "Fortsetzen", and beside it "Neu
+  schreiben" (everything anew, a new seed) is there only now. "Fortsetzen" goes on with
+  the same run: its seed, its layout (letter size fixed from the first pieces) and its pen;
+  only the missing pieces go to the engines, in text order. Since a piece's ink depends
+  only on its seed and the letter size only on the first `FIRST_PIECES` pieces, a run
+  paused at any moment, also several times or before its first piece, and continued gives
+  the document of the same run never paused: the same canvas pixels and PDF bytes (tested,
+  a plain text and a document with a list, a box, a line in parts and a table, pen on and
+  off). With the pen, nothing appears on continue that the pen did not write. The text or
+  the format edited while paused: "Aktualisieren"; another model or Lesbarkeit:
+  "Schreiben", all anew, without "Neu schreiben" beside it. A paused document is a
+  document: a tap rewrites a piece (by the pen, at once, also the piece it stopped in),
+  the look and paper change, the PDF holds what is written (with the pen, also what
+  it has not shown yet). The view does not move by itself while paused, not for a
+  rewritten word either; "Fortsetzen" follows the pen again.
 - Layout off the main thread (`pen.js: createLayouts`, a module worker; without one the
   same code runs on the page): the plan once per run, each piece as it is written; the
   layout (at most one at a time, again afterwards if pieces came meanwhile) returns the
@@ -595,7 +616,7 @@ reloaded.
   "Neu schreiben" next to it, under or over the piece where it hides the
   fewest other words (opening Stil drops the mark); only that piece is written again with the next
   version of its seed, the typical size is kept, so nothing before it moves. A
-  tap on empty paper or Escape drops the mark. A rewrite lost to "Abbrechen"
+  tap on empty paper or Escape drops the mark. A rewrite lost to "Anhalten"
   is named in the note. A paste cut at the field's 40 000 characters is named
   too.
 - Paper and letter size lay the written pieces out again; pen, width, ink and
