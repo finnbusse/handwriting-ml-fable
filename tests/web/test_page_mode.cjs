@@ -188,9 +188,11 @@ async function tablet(browser, server) {
 
   // ---- two pages; the progress counts pieces and estimates the time left ----
   await page.fill('#pg-text', WORDS);
-  const seen = new Set();
+  // every status text, gathered in the page: polling from here misses some under load
+  await page.evaluate(() => { const b = document.getElementById('pg-busy-text'); window.__busy = new Set(); new MutationObserver(() => window.__busy.add(b.textContent)).observe(b, { childList: true, subtree: true, characterData: true }); });
   await page.click('#pg-write');
-  await L.until(async () => { seen.add(await page.textContent('#pg-busy-text')); const d = await dbg(page); return d.phase === 'idle' && !d.pen.engaged; }, 240000, 100);
+  await L.until(async () => { const d = await dbg(page); return d.phase === 'idle' && !d.pen.engaged; }, 240000, 100);
+  const seen = new Set(await page.evaluate(() => [...window.__busy]));
   const d4 = await dbg(page);
   L.check('long text: two pages, all placed', d4.pages === 2 && d4.placed === d4.total && d4.total === 30 && (await page.$$('#pg-pages .pg-page')).length === 2, JSON.stringify([d4.pages, d4.placed, d4.total]));
   L.check('long text: the second page starts on its first line', d4.words.find((w) => w.page === 1).line === 0);
@@ -203,17 +205,18 @@ async function tablet(browser, server) {
   const pdf2 = pdfFacts((await dl()).data);
   L.check('PDF: page count matches the pages shown', pdf2.pages === 2 && pdf2.count === 2, JSON.stringify(pdf2));
 
-  // ---- cancel ----
+  // ---- Anhalten ----
   await page.fill('#pg-text', LONG);
   await page.click('#pg-write');
-  await L.until(async () => { const d = await dbg(page); return d.phase === 'writing' && d.done >= 3 && d.placed >= 3; }, 60000, 100);
+  // (once the pen has written something: what it has not shown stays unshown while paused)
+  await L.until(async () => { const d = await dbg(page); return d.phase === 'writing' && d.done >= 3 && d.placed >= 3 && d.pen.log.length > 20; }, 60000, 100);
   await page.click('#pg-cancel');
-  await idle(page, 15000);
+  await L.until(async () => { const d = await dbg(page); return d.pen.paused && !d.pen.cur; }, 15000, 100);
   const c1 = await dbg(page);
   await page.waitForTimeout(2000);
   const c2 = await dbg(page);
-  L.check('cancel: stops; what is written stays', c1.placed >= 3 && c1.placed < c1.total && c2.placed === c1.placed && c2.phase === 'idle', JSON.stringify([c1.placed, c2.placed, c1.total]));
-  L.check('cancel: a short note, writing and PDF possible again', /Abgebrochen/.test(await page.textContent('#pg-note')) && await page.isVisible('#pg-write') && !(await page.isDisabled('#pg-pdf')));
+  L.check('Anhalten: stops; what is written stays', c1.placed >= 3 && c1.placed < c1.total && c2.placed === c1.placed && c2.phase === 'idle', JSON.stringify([c1.placed, c2.placed, c1.total]));
+  L.check('Anhalten: the status says so, "Fortsetzen" and the PDF possible', /^Angehalten · \d+ von \d+$/.test((await page.textContent('#pg-info')).trim()) && (await page.textContent('#pg-write')).trim() === 'Fortsetzen' && !(await page.isDisabled('#pg-pdf')), await page.textContent('#pg-info'));
 
   // ---- the quick sheet is untouched; text and settings survive tabs and a reload ----
   await page.click('.gen-modes [data-mode="zettel"]');
@@ -228,7 +231,7 @@ async function tablet(browser, server) {
   await page.click('a[data-route="schreiben"]');
   await page.waitForTimeout(400);
   const t1 = await dbg(page);
-  L.check('tab switch: mode, text, settings and the pages are still there', t1.mode === 'seite' && (await page.inputValue('#pg-text')) === LONG && t1.settings.paper === 'kariert' && t1.placed === c2.placed && (await inked(page)) > 100);
+  L.check('tab switch: mode, text, settings and the pages are still there', t1.mode === 'seite' && (await page.inputValue('#pg-text')) === LONG && t1.settings.paper === 'kariert' && t1.placed === c2.placed && (await inked(page)) > 100, JSON.stringify([t1.mode, t1.placed, c2.placed, await inked(page)]));
   await page.waitForTimeout(400);
   await page.reload();
   await page.waitForFunction(() => window.__hwReady).then(() => page.evaluate(() => window.__hwReady));
@@ -264,7 +267,7 @@ async function workersAgree(browser, server) {
   L.check('one engine and several write the same pages for the same seed', out[0].workers === 1 && out[1].workers === 3 && out[0].words === out[1].words, JSON.stringify(out.map((o) => [o.workers, Math.round(o.ms)])));
 }
 
-/** A worker that dies, a rewrite lost to "Abbrechen", a paste cut at maxlength, Stil over a mark. */
+/** A worker that dies, a rewrite lost to "Anhalten", a paste cut at maxlength, Stil over a mark. */
 async function robustness(browser, server) {
   const hf = await modelRepo();
   // 4 cores: 3 engines; the third worker created dies on its first piece (as on a crash or out of memory)
@@ -284,15 +287,15 @@ async function robustness(browser, server) {
   // a rewrite asked for while writing, then "Abbrechen": the note says the rewrite went too
   await page.fill('#pg-text', `${WORDS}\n${WORDS}`);
   await page.click('#pg-write');
-  await L.until(async () => { const d = await dbg(page); return d.phase === 'writing' && d.placed >= 2; }, 60000, 100);
+  await L.until(async () => { const d = await dbg(page); return d.phase === 'writing' && d.placed >= 2 && d.words.length > 0; }, 60000, 100);
   const w = (await dbg(page)).words[0];
   const pt = await wordPoint(page, w);
   await page.mouse.click(pt.x, pt.y);
   await page.waitForTimeout(150);
   await page.click('#pg-redo');
   await page.click('#pg-cancel');
-  await idle(page, 30000);
-  L.check('rewrite while writing, then Abbrechen: the note says the rewrite was dropped', /auch das Neuschreiben/.test(await page.textContent('#pg-note')), await page.textContent('#pg-note'));
+  await L.until(async () => { const d = await dbg(page); return d.phase === 'idle' && !d.rewriting.length && (d.pen.paused || !d.pen.engaged) && !d.pen.cur; }, 30000, 100);
+  L.check('rewrite while writing, then Anhalten: the note says the rewrite was dropped', /Neuschreiben ist abgebrochen/.test(await page.textContent('#pg-note')), await page.textContent('#pg-note'));
 
   // Stil opened over a marked word: the mark and its bar go
   if ((await dbg(page)).pick === null) { await page.mouse.click(pt.x, pt.y); await page.waitForTimeout(150); }
@@ -785,15 +788,37 @@ async function update(browser, server) {
   }
   L.check('update: every page as drawn whole', cu.every((c) => c.big === 0 && c.diff === 0), JSON.stringify(cu));
   L.check('button: "Schreiben" again after the update', (await page.textContent('#pg-write')).trim() === 'Schreiben');
-  // cancelled: the document before stays
-  await page.fill('#pg-text', `${edited}\nNoch eine ganz neue Zeile am Ende`);
+  // paused once its new document is shown: that document stays, paused, and is continued
+  await page.fill('#pg-text', `${edited}\n${LONG.split('\n').slice(0, 10).join('\n')}`);
   await page.click('#pg-write');
-  await page.click('#pg-cancel');
+  const stopped = await page.evaluate(() => new Promise((res) => {
+    const t = setInterval(() => {
+      const d = window.__hw.generate.pageDebug();
+      if (d.phase !== 'writing' && d.phase !== 'starting') { clearInterval(t); res(false); } else if (d.phase === 'writing' && d.pen.showing && d.done < d.total) { clearInterval(t); document.getElementById('pg-cancel').click(); res(true); }
+    }, 10);
+  }));
   await L.until(async () => (await dbg(page)).phase === 'idle', 15000, 50);
-  await idle(page);
+  await L.until(async () => { const d = await dbg(page); return d.pen.paused && !d.pen.cur && !d.rewriting.length; }, 15000, 100);
   const d2 = await dbg(page);
-  L.check('update cancelled: the document before it stays, said so', JSON.stringify(d2.words) === JSON.stringify(d1.words) && JSON.stringify(d2.ink) === JSON.stringify(d1.ink) && /bleiben, wie sie waren/.test(await page.textContent('#pg-note')), await page.textContent('#pg-note'));
-  L.check('button: "Aktualisieren" after the cancel (the text still differs)', (await page.textContent('#pg-write')).trim() === 'Aktualisieren');
+  L.check('update paused: the new document stays, paused, "Fortsetzen"', stopped && d2.pen.paused && d2.seed === d1.seed && d2.total > d1.total && d2.done < d2.total && (await page.textContent('#pg-write')).trim() === 'Fortsetzen' && !/bleiben, wie sie waren/.test(await page.textContent('#pg-note')), JSON.stringify([stopped, d2.pen.paused, await page.textContent('#pg-note')]));
+  await page.click('#pg-write');
+  await idle(page);
+  const d2b = await dbg(page), sc2 = await page.evaluate(() => window.__hw.generate.pageDebug().scratch());
+  L.check('update paused and continued: complete, the same seed, as laid out anew from its inks', d2b.placed === d2b.total && d2b.seed === d1.seed && sc2 && sc2.same && d2b.pen.asked === d2.total - d2.done, JSON.stringify([d2b.placed, d2b.total, d2b.pen.asked, d2.total - d2.done, sc2]));
+  // paused before anything of the update is shown: the document before comes back as it was
+  await page.fill('#pg-text', `${edited}\nNoch eine ganz neue Zeile am Ende`);
+  const early = await page.evaluate(() => new Promise((res) => {
+    document.getElementById('pg-write').click();
+    const t = setInterval(() => {
+      const c = document.getElementById('pg-cancel');
+      if (c.hidden) return;
+      clearInterval(t); const shown = window.__hw.generate.pageDebug().pen.showing; c.click(); res(!shown);
+    }, 1);
+  }));
+  await L.until(async () => { const d = await dbg(page); return d.phase === 'idle' && !d.pen.cur; }, 15000, 100);
+  const d2c = await dbg(page);
+  if (!early) console.log('SKIP update paused before shown: the new document was laid out before the click');
+  else L.check('update paused before shown: the document before back, said so, "Aktualisieren"', JSON.stringify(d2c.ink) === JSON.stringify(d2b.ink) && d2c.total === d2b.total && /bleiben, wie sie waren/.test(await page.textContent('#pg-note')) && (await label(page)) === 'Aktualisieren', JSON.stringify([d2c.total, d2b.total, await page.textContent('#pg-note'), await label(page)]));
   // equal texts: the n-th of them keeps the ink of the n-th before (the first line deleted)
   await page.fill('#pg-text', 'ja\n\nnein\n\nja\n\nja');
   await page.click('#pg-write');
@@ -863,10 +888,185 @@ async function followBack(browser, server) {
   let far = from;
   await L.until(async () => { far = Math.max(far, await top()); return far > from + 50; }, 150000, 150).catch(() => {});
   L.check('follow: carried along down the page', far > from + 50 && (await follows()), JSON.stringify([far, from]));
+  // paused, the writer looks elsewhere; "Fortsetzen" brings the view back to the pen
   await page.click('#pg-cancel');
-  await idle(page);
+  await L.until(async () => { const d = await dbg(page); return d.phase === 'idle' && d.pen.paused && !d.pen.cur; }, 30000, 100);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -200);
+  await page.waitForTimeout(400);
+  const rest = await top();
+  await page.waitForTimeout(600);
+  L.check('follow: paused, the view stays where the writer put it', !(await follows()) && (await top()) === rest, JSON.stringify([rest, await top()]));
+  await page.click('#pg-write');
+  L.check('follow: "Fortsetzen" follows the pen again', await L.until(async () => { const d = await dbg(page); return d.phase === 'writing' && d.pen.follow; }, 15000, 50).then(() => true, () => false));
+  await page.click('#pg-cancel');
+  await L.until(async () => { const d = await dbg(page); return d.phase === 'idle' && d.pen.paused && !d.pen.cur; }, 30000, 100);
   L.check('follow: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
   await ctx.close();
+}
+
+// ---------- Anhalten and Fortsetzen ----------
+
+const PAUSE_TEXT = LETTER;
+// a list, a box, a line in parts and a table
+const PAUSE_DOC = '# Zelle\n- erster Punkt\n- zweiter Punkt\n> Merke: ein Kasten\nLinks {rechts} rechts\n\n| A | B |\n|---|---|\n| eins | zwei |';
+/** Stop the run once the status counts n pieces written (0: before the first), clicked in the
+ *  page in the same task the count is read; resolves with the count at the click, or -1 when
+ *  the run ended first (the fast kernel can write the rest within one round). */
+const stopAt = (page, n) => page.evaluate((k) => new Promise((res) => {
+  let seen = false, ticks = 0;
+  const t = setInterval(() => {
+    const c = document.getElementById('pg-cancel'), m = /(\d+) von/.exec(document.getElementById('pg-busy-text').textContent);
+    if (!c.hidden) seen = true;
+    else if (seen || (++ticks % 100 === 0 && window.__hw.generate.pageDebug().phase === 'idle')) { clearInterval(t); res(-1); return; }
+    if (c.hidden || !m || Number(m[1]) < k) return;
+    clearInterval(t); c.click(); res(Number(m[1]));
+  }, 4);
+}), n);
+/** Paused, and with the pen: its stroke on the way finished. */
+const pausedNow = (page) => L.until(async () => { const d = await dbg(page); return d.pen.paused && !d.pen.cur && d.rewriting.length === 0; }, 30000, 100);
+/** Every page canvas as it is (a copy: the worker owns them), hashed. */
+const canvasHash = (page) => page.evaluate(async () => {
+  await window.__hw.generate.painted();
+  const out = [];
+  for (const c of document.querySelectorAll('#pg-pages .pg-page canvas')) {
+    if (!c.width) { out.push('-'); continue; }
+    const t = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height });
+    t.getContext('2d').drawImage(c, 0, 0);
+    out.push(Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', t.getContext('2d').getImageData(0, 0, t.width, t.height).data))).map((v) => v.toString(16).padStart(2, '0')).join('').slice(0, 16));
+  }
+  return out.join(' ');
+});
+const label = async (page) => (await page.textContent('#pg-write')).trim();
+
+/** A run paused at any moment and continued gives the document of the same run never paused:
+ *  the same canvas pixels, the same PDF bytes; on continue only the missing pieces are
+ *  written, and with the pen nothing appears that the pen did not write. */
+async function pause(browser, server) {
+  // [text, the stops of each run: [pen, name, [count to stop at, ...]]]; together: pen on and
+  // off, stopped early (the plain text with the pen before its first piece), late, twice
+  const cases = [['plain', PAUSE_TEXT, (n) => [[true, 'early', [0]], [false, 'late', [n - 2]]]],
+    ['document', PAUSE_DOC, (n) => [[true, 'twice', [2, Math.ceil(n / 2)]], [false, 'early', [1]]]]];
+  for (const [tag, text, plans] of cases) {
+    const hf = await modelRepo();
+    const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init: FIXED_DAY, dsf: 1 });
+    await ready(page);
+    await page.click('.gen-modes [data-mode="seite"]');
+    await page.fill('#pg-text', text);
+    let on = true;
+    // the result: canvases (a document without the pen drawn whole once more, as the pen
+    // leaves it: its regions' edge pixels depend on when the pieces came) and the PDF
+    const result = async () => {
+      await idle(page);
+      if (!on && text === PAUSE_DOC) { await pick(page, 'pen', 'fueller'); await pick(page, 'pen', 'fineliner'); await page.click('#gen-style-btn'); }
+      const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#pg-pdf')]);
+      return { canvas: await canvasHash(page), pdf: fs.readFileSync(await dl.path()), d: await dbg(page) };
+    };
+    await writeSeeded(page);
+    const ref = await result();
+    const total = ref.d.total;
+    for (const [pen, when, stops] of plans(total)) {
+      const name = `pause ${tag}, ${pen ? 'pen' : 'no pen'}, ${when}`;
+      if (pen !== on) { await setAnimate(page, pen); on = pen; }
+      await writeSeeded(page);
+      const f = { asked: [], missing: [], at: [], ahead: 0 };
+      for (const n of stops) {
+        const word = (await page.textContent('#pg-cancel')).trim();
+        const at = await stopAt(page, n);
+        if (at < 0) { f.late = (f.late || 0) + 1; break; }      // done before this stop: said in the facts
+        f.at.push(at);
+        await pausedNow(page);
+        const p = await dbg(page);
+        f.missing.push(p.total - p.done);
+        f.asked.push(p.pen.asked);           // asked in the stretch that just stopped
+        if (n === stops[0]) {
+          // nothing changes while paused, and what the pen shows is what it wrote
+          const h1 = await canvasHash(page);
+          await page.waitForTimeout(500);
+          const h2 = await canvasHash(page), ahead = on ? await aheadCheck(page) : { big: 0 };
+          L.check(`${name}: nothing on the canvas changes while paused${on ? ', nothing shown the pen did not write' : ''}`, h1 === h2 && ahead.big === 0, JSON.stringify([h1 === h2, ahead]));
+          L.check(`${name}: "Anhalten" stops; then "Fortsetzen", "Neu schreiben" beside it, the status says so`, word === 'Anhalten' && (await label(page)) === 'Fortsetzen' && await page.isVisible('#pg-restart') && p.pen.stop === null
+            && new RegExp(`^Angehalten · ${p.done} von ${p.total}$`).test((await page.textContent('#pg-info')).trim()), JSON.stringify([word, await label(page), await page.textContent('#pg-info')]));
+        }
+        await page.click('#pg-write');
+        // with the pen: nothing appears on continue that the pen did not write
+        if (on) for (let k = 0; k < 2; k++) { await page.waitForTimeout(250); f.ahead = Math.max(f.ahead, (await aheadCheck(page)).big); }
+      }
+      const out = await result();
+      f.asked.push(out.d.pen.asked);
+      L.check(`${name}: the same canvas pixels as never paused`, out.canvas === ref.canvas, `${out.canvas} | ${ref.canvas}`);
+      L.check(`${name}: the same PDF bytes as never paused`, out.pdf.equals(ref.pdf) && out.d.seed === ref.d.seed, `${out.pdf.length} ${ref.pdf.length}`);
+      // asked: the pieces given to the engines in each stretch; the one after a stop gets
+      // exactly those missing at that stop
+      L.check(`${name}: on continue the engines get exactly the missing pieces${on ? ', the pen writes all that appears' : ''}`, f.asked[0] === total && f.missing.length > 0 && f.missing.every((m, k) => m > 0 && f.asked[k + 1] === m) && f.ahead === 0 && (stops[0] !== 0 || (f.at[0] === 0 && f.missing[0] === total)), JSON.stringify(f));
+    }
+    if (tag === 'document') {
+      // paused with the pen once it has written something: the words of the button after an
+      // edit and a change of Lesbarkeit; a tap writes its piece again (by the pen), pen and
+      // paper change without a wrong pixel, and it can still be continued
+      await setAnimate(page, true); on = true;
+      await writeSeeded(page);
+      const at = await page.evaluate(() => new Promise((res) => {
+        let seen = false;
+        const t = setInterval(() => {
+          const c = document.getElementById('pg-cancel');
+          if (c.hidden) { if (seen) { clearInterval(t); res(-1); } return; }
+          seen = true;
+          const d = window.__hw.generate.pageDebug();
+          if (d.pen.log.length > 0 && d.done < d.total) { clearInterval(t); c.click(); res(d.done); }
+        }, 20);
+      }));
+      if (at >= 0) await pausedNow(page);
+      await page.fill('#pg-text', `${text} Noch mehr`);
+      const edited = await label(page);
+      await page.fill('#pg-text', text);
+      const back = await label(page);
+      const setBias = (v) => page.evaluate((x) => { const b = document.getElementById('gen-bias'), was = b.value; b.value = x === null ? String(Number(was) + 0.2) : x; b.dispatchEvent(new Event('input', { bubbles: true })); return was; }, v);
+      const bias = await setBias(null);
+      await page.waitForTimeout(50);
+      const otherBias = await label(page), twin = await page.isVisible('#pg-restart');
+      await setBias(bias);
+      await page.waitForTimeout(50);
+      if (at >= 0) L.check('pause: "Aktualisieren" after an edit, "Schreiben" (alone) after a change of Lesbarkeit, "Fortsetzen" once both are back', edited === 'Aktualisieren' && otherBias === 'Schreiben' && !twin && back === 'Fortsetzen' && (await label(page)) === 'Fortsetzen' && await page.isVisible('#pg-restart'), JSON.stringify([edited, back, otherBias, twin, await label(page)]));
+      const p0 = await dbg(page), w = at < 0 ? null : p0.words.find((x) => p0.pen.order.some((e) => e[2] === x.piece && e[4] === 1));
+      // the fast kernel can write the whole text within one round: nothing to pause then
+      if (!w) console.log(`SKIP pause: tap, pen and paper while paused (stopped at ${at}, nothing written by the pen yet)`);
+      else {
+        const pt = await wordPoint(page, w);
+        await page.mouse.click(pt.x, pt.y);
+        await page.waitForTimeout(200);
+        await page.click('#pg-redo');
+        await L.until(async () => { const d = await dbg(page); return d.versions[w.piece] === 1 && d.rewriting.length === 0; }, 30000, 100);
+        await L.until(async () => { const d = await dbg(page); return d.pen.log.filter((e) => e[2] === w.piece).length > p0.pen.log.filter((e) => e[2] === w.piece).length && !d.pen.cur; }, 15000, 100);
+        const p1 = await dbg(page), a1 = await aheadCheck(page);
+        L.check('pause: a tap while paused writes the piece again, by the pen, and the document stays paused', p1.pen.paused && p1.done === p0.done && a1.big === 0 && (await label(page)) === 'Fortsetzen', JSON.stringify([p1.pen.paused, p1.done, p0.done, a1]));
+        await pick(page, 'pen', 'fueller');
+        await pick(page, 'paper', 'kariert');
+        await page.click('#gen-style-btn');
+        await page.waitForTimeout(400);
+        const a2 = await aheadCheck(page), p2 = await dbg(page);
+        L.check('pause: pen and paper changed while paused, the pages show exactly what the pen wrote', a2.big === 0 && p2.pen.paused && p2.settings.paper === 'kariert', JSON.stringify(a2));
+        // a double tap on "Fortsetzen" continues (its second tap lands on "Anhalten")
+        await page.dblclick('#pg-write');
+        await page.waitForTimeout(100);
+        const p3a = await dbg(page);
+        await idle(page);
+        const p3 = await dbg(page), c3 = await canvasData(page, 0);
+        L.check('pause: continued (by a double tap) after that, the document is complete and drawn right', (p3a.phase === 'writing' || p3a.done === p3a.total) && p3.placed === p3.total && c3.big === 0 && c3.diff === 0 && p3.versions[w.piece] === 1, JSON.stringify([p3a.phase, c3]));
+      }
+      // "Neu schreiben": everything anew with a new seed (paused before the first piece)
+      await writeSeeded(page);
+      await stopAt(page, 0);
+      await pausedNow(page);
+      const before = await dbg(page);
+      await page.click('#pg-restart');
+      await L.until(async () => { const d = await dbg(page); return d.phase === 'writing' && d.pen.asked > 0; }, 15000, 20);
+      const anew = await dbg(page);
+      L.check('"Neu schreiben": everything anew with a new seed, "Anhalten" while it writes', anew.seed !== before.seed && anew.pen.kept === 0 && anew.pen.asked === anew.total && anew.pen.stop === 'Anhalten' && await page.isHidden('#pg-restart'), JSON.stringify([anew.seed, before.seed, anew.pen.asked, anew.total, anew.pen.stop]));
+    }
+    L.check(`pause ${tag}: no page errors`, noErrors(errors).length === 0, noErrors(errors).join(' | '));
+    await ctx.close();
+  }
 }
 
 async function phoneDark(browser, server) {
@@ -945,7 +1145,17 @@ async function unwrap(browser, server) {
   const browser = await L.launch();
   try {
     const only = (process.env.PAGE_ONLY || '').split(',').filter(Boolean);
-    // two lanes side by side (each part has its own context): run.cjs gives a file 300 s
+    // Two groups, each of two lanes side by side (each part has its own context).  A lane of
+    // parts that keep the engines busy runs beside a lane of parts paced by the pen: two busy
+    // lanes, or a third lane, make every part much slower on four cores.  run.cjs gives a run
+    // 300 s and runs the groups one by one (PAGE_GROUP=1, then 2); without PAGE_GROUP both run
+    // here, one after the other.
+    const GROUPS = {
+      1: [[tablet, workersAgree, robustness, rich], [penWrites, penSlow, followBack]],
+      2: [[table, unwrap, plainSame, penSwitch, phoneDark], [pause, update]],
+    };
+    const group = process.env.PAGE_GROUP;
+    if (group && !GROUPS[group]) throw new Error(`PAGE_GROUP: ${Object.keys(GROUPS).join(' or ')}`);
     const lane = async (parts) => {
       for (const part of parts) {
         if (only.length && !only.includes(part.name)) continue;
@@ -954,7 +1164,7 @@ async function unwrap(browser, server) {
         console.log(`   (${part.name}: ${Math.round((Date.now() - t) / 1000)} s)`);
       }
     };
-    await Promise.all([lane([tablet, workersAgree, robustness, rich, table, unwrap, plainSame, penSwitch, phoneDark]), lane([penWrites, penSlow, update, followBack])]);
+    for (const g of group ? [group] : Object.keys(GROUPS)) await Promise.all(GROUPS[g].map(lane));
   } catch (e) {
     console.error(e); L.check('test ran without exception', false, String(e));
   } finally {
