@@ -506,7 +506,8 @@ reloaded.
   starts with new engines.
 - While writing, the pages show every piece from the start of the text up to
   the first unfinished one (`layoutDocument` stops there); the view follows the
-  last line until the writer scrolls. Pages within one screen height of the
+  last line until the writer scrolls, and again once that line is back in view
+  and the hand is off the page (see the pen below). Pages within one screen height of the
   viewport are drawn (each at most 8 Mpx), a page only with its new words while
   the text grows; a drawn page keeps its canvas when it scrolls away (three in
   all), so scrolling draws nothing. The piece picked for rewriting is a box
@@ -549,7 +550,11 @@ reloaded.
   apart. Its place is
   the piece of the entry and how many entries of that piece came before, so it survives
   a new layout. The view follows the pen (also upwards, after an update) until the
-  writer scrolls. "Sofort zeigen" (beside Stil while the pen writes) shows the rest at
+  writer scrolls (a wheel, a finger moved on the page). It takes the following up again
+  once the line being written is back in view, no finger is on the page and the
+  scrolling has rested for 250 ms: whoever scrolls to the pen, or waits for it further
+  down, is carried along from there, and the view never jumps to a pen that is out of
+  it. "Sofort zeigen" (beside Stil while the pen writes) shows the rest at
   once for this run; switching the pen off does the same. A page the pen left with
   strokes drawn out of their order is drawn whole once more when the pen is done, so
   the finished canvas is the page drawn whole, pixel for pixel (a page drawn whole is

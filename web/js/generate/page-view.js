@@ -73,7 +73,7 @@ export function createPageView(deps) {
     pool: null, poolSha: null,
     run: null,            // { id, token, text, seed, bias, plan, written, version, info, sizeByBias, start, done, cancelled, pen, prev }
     view: null,           // the run whose document is shown (an update shows the one before until its own is laid out)
-    doc: null, order: [], settled: 0, phase: 'idle', rewriting: new Set(), pick: null, follow: true,
+    doc: null, order: [], settled: 0, phase: 'idle', rewriting: new Set(), pick: null, follow: true, watching: false,
     lay: null, laying: false, again: false, waiters: [], posted: 0,   // the layout worker, one request at a time
     G: null, Gtag: '', shown: [], held: null, cur: null,  // the pen: entries in reading order, what each page shows, the stroke on its way
     frames: [],           // per page: { wrap, canvas, id, key, drawn: Map key -> { n, box } of what is on the canvas, seen }
@@ -465,7 +465,9 @@ export function createPageView(deps) {
     el.empty.hidden = !!(P.run && doc.placed) || P.phase === 'writing';
     placeMarks();
     placePick();
-    if (!cur || !P.followed || P.followed !== cur.e.key) { P.followed = cur && cur.e.key; follow(cur, o); }
+    // once a stroke, and about eight times a second while the writer has let go of the view
+    const look = performance.now();
+    if (!cur || !P.followed || P.followed !== cur.e.key || (!P.follow && P.watching && look - hand.seen > 120)) { P.followed = cur && cur.e.key; hand.seen = look; follow(cur, o); }
     if (engaged(pen) && (cur || nextEntry(pen) || (P.phase !== 'writing' && !P.rewriting.size))) schedule();
   }
 
@@ -594,15 +596,29 @@ export function createPageView(deps) {
   /** Redraw everything (look, width or theme changed). */
   function redraw() { P.done.clear(); schedule(); }
 
-  // The writer scrolling by hand ends the following; listened for only while it is on, so
-  // that scrolling finished pages runs no script at all.
-  function unfollow() { P.follow = false; for (const t of ['wheel', 'touchmove']) el.stage.removeEventListener(t, unfollow); }
-  function followOn() { P.follow = true; for (const t of ['wheel', 'touchmove']) el.stage.addEventListener(t, unfollow, { passive: true }); }
+  // The writer scrolling by hand lets go of the following, and the view takes it up again once
+  // the line being written is back in view and the hand is off the page: whoever scrolls down
+  // to where the pen is, or waits for it at the end of the page, is carried along from there.
+  // Listened for only while a run is written, so that scrolling finished pages runs no script.
+  const HAND = ['wheel', 'touchstart', 'touchmove', 'touchend', 'touchcancel', 'scroll'];
+  const HAND_REST = 250;       // ms without a scroll event: a fling has come to rest
+  const hand = { down: false, at: 0, seen: 0 };      // a finger is on the page; the last scroll by hand; the last look
+  function onHand(e) {
+    if (e.type === 'scroll') { if (!P.follow) hand.at = performance.now(); return; }
+    hand.at = performance.now();
+    if (e.type !== 'wheel') hand.down = e.touches.length > 0;
+    if (e.type === 'wheel' || e.type === 'touchmove') P.follow = false;
+  }
+  function unfollow() { P.follow = false; P.watching = false; for (const t of HAND) el.stage.removeEventListener(t, onHand); }
+  function followOn() {
+    P.follow = true; hand.down = false;
+    if (!P.watching) { P.watching = true; for (const t of HAND) el.stage.addEventListener(t, onHand, { passive: true }); }
+  }
 
   /** Keep the line being written in view while writing (with the pen: the pen's line, also
    *  when it is above the view, as after an update), until the writer scrolls. */
   function follow(cur, o) {
-    if (!P.follow || !P.doc || !P.doc.pages.length) return;
+    if (!(P.follow || P.watching) || !P.doc || !P.doc.pages.length) return;
     let pi, mm;
     if (cur) { pi = cur.e.p; mm = itemsOf(P.doc.pages[pi], o).list[cur.e.k].box[3] / (o.pw / PAGE.width); }
     else if (P.phase === 'writing' && !engaged(penOf())) {
@@ -616,6 +632,10 @@ export function createPageView(deps) {
     const y = f.wrap.offsetTop + mm * cssPerMm();
     const room = 3 * P.doc.geometry.pitch * cssPerMm();
     const top = el.stage.scrollTop, bottom = top + el.stage.clientHeight;
+    if (!P.follow) {
+      if (hand.down || performance.now() - hand.at < HAND_REST || y < top || y > bottom) return;
+      P.follow = true;
+    }
     const behavior = reduced.matches ? 'auto' : 'smooth';
     if (y + room > bottom) el.stage.scrollTo({ top: y + room - el.stage.clientHeight, behavior });
     else if (cur && y - room < top) el.stage.scrollTo({ top: Math.max(0, y - room), behavior });
@@ -1112,7 +1132,7 @@ export function createPageView(deps) {
             engaged: engaged(pen), used: !!(pen && pen.used), frontier: pen && pen.frontier ? { ...pen.frontier } : null, settled: P.settled,
             log: pen ? pen.log.slice() : [], cur: P.cur ? [P.cur.e.p, P.cur.e.i, Math.floor(P.cur.pos)] : null,
             order: d && pen && drawing(d) ? buildG(drawing(d)).map((e) => [e.p, e.i, e.owner, e.need, shownBy(pen, e) ? 1 : 0, e.key]) : [],
-            showing: P.view === r, asked: r ? r.asked : 0, kept: r ? r.kept : 0, label: el.write.textContent, now: !el.now.hidden,
+            showing: P.view === r, follow: P.follow, asked: r ? r.asked : 0, kept: r ? r.kept : 0, label: el.write.textContent, now: !el.now.hidden,
             canon: P.frames.map((f) => !!f.canon),
           };
         })(),

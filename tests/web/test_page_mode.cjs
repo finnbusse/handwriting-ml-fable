@@ -813,6 +813,61 @@ async function update(browser, server) {
   await ctx.close();
 }
 
+/** The view follows the pen, lets go when the writer scrolls, and takes the following up again
+ *  once the line being written is back in view and the hand is off the page. */
+async function followBack(browser, server) {
+  const hf = await modelRepo();
+  // a low window: the pen is at the lower edge of the view after a few lines, so the part needs few pieces
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init: `${FIXED_DAY}\n${SLOW_ENGINE(220)}`, dsf: 1, viewport: { width: 1280, height: 560 } });
+  await ready(page);
+  await page.click('.gen-modes [data-mode="seite"]');
+  await page.fill('#pg-text', LONG);
+  await writeSeeded(page);
+  const top = () => page.evaluate(() => document.getElementById('pg-stage').scrollTop);
+  const follows = async () => (await dbg(page)).pen.follow;
+  await L.until(async () => (await dbg(page)).pen.log.length >= 3, 60000, 60);
+  L.check('follow: the view follows the pen from the start', await follows());
+  const box = await page.locator('#pg-stage').boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // the writer scrolls ahead of the pen: the view stays where it was put until the pen is there
+  await page.mouse.wheel(0, 260);
+  await page.waitForTimeout(120);
+  const put = await top();
+  L.check('follow: scrolling by hand lets go of the following', put > 100 && !(await follows()), JSON.stringify([put, await follows()]));
+  let moved = 0, again = false;
+  for (const t0 = Date.now(); Date.now() - t0 < 90000 && !again;) { again = await follows(); if (!again) moved = Math.max(moved, Math.abs((await top()) - put)); await page.waitForTimeout(60); }
+  L.check('follow: the view stays put while the pen is out of it', moved < 2, String(moved));
+  L.check('follow: the pen coming into view takes the view along again', again);
+  // back to the top while the pen is still on the first screen: followed again at once
+  await page.mouse.wheel(0, -100000);
+  await page.waitForTimeout(80);
+  const let2 = !(await follows());
+  const back = await L.until(follows, 40000, 50).then(() => true, () => false);     // with the pen's next stroke
+  L.check('follow: scrolled back to the pen, the view follows again', let2 && back, JSON.stringify([let2, back]));
+  // a finger on the page holds the view, also with the pen in it; lifted, the view follows again
+  const touch = (type, y, n = 1) => page.evaluate(([t, yy, c]) => {
+    const st = document.getElementById('pg-stage'), r = st.getBoundingClientRect();
+    const pt = new Touch({ identifier: 1, target: st, clientX: r.left + r.width / 2, clientY: r.top + yy });
+    st.dispatchEvent(new TouchEvent(t, { touches: c ? [pt] : [], changedTouches: [pt], bubbles: true }));
+  }, [type, y, n]);
+  await touch('touchstart', 300);
+  await touch('touchmove', 290);
+  let held = true;
+  for (let k = 0; k < 5; k++) { await page.waitForTimeout(60); await touch('touchmove', 290 - k); held = held && !(await follows()); }
+  L.check('follow: a finger on the page holds the view', held);
+  await touch('touchend', 280, 0);
+  L.check('follow: the finger lifted, the view follows again', await L.until(follows, 40000, 50).then(() => true, () => false));
+  // carried along from there, down the page (the run is not waited for: 60 slow pieces)
+  const from = await top();
+  let far = from;
+  await L.until(async () => { far = Math.max(far, await top()); return far > from + 50; }, 150000, 150).catch(() => {});
+  L.check('follow: carried along down the page', far > from + 50 && (await follows()), JSON.stringify([far, from]));
+  await page.click('#pg-cancel');
+  await idle(page);
+  L.check('follow: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
+  await ctx.close();
+}
+
 async function phoneDark(browser, server) {
   for (const [tag, viewport, scheme] of [['phone', { width: 412, height: 915 }, 'light'], ['tablet-dark', { width: 800, height: 1280 }, 'dark']]) {
     const hf = await modelRepo();
@@ -898,7 +953,7 @@ async function unwrap(browser, server) {
         console.log(`   (${part.name}: ${Math.round((Date.now() - t) / 1000)} s)`);
       }
     };
-    await Promise.all([lane([tablet, workersAgree, robustness, rich, table, unwrap, plainSame, penSwitch, phoneDark]), lane([penWrites, penSlow, update])]);
+    await Promise.all([lane([tablet, workersAgree, robustness, rich, table, unwrap, plainSame, penSwitch, phoneDark]), lane([penWrites, penSlow, update, followBack])]);
   } catch (e) {
     console.error(e); L.check('test ran without exception', false, String(e));
   } finally {
