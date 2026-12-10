@@ -49,7 +49,7 @@ web/
 | Thing | Repo | Visibility |
 |---|---|---|
 | new recordings | dataset `<user>/handwriting-fable` | public (the writer's choice; the app also works with a private one) |
-| trained model  | model `<user>/handwriting-fable-model` (every version under `models/<id>/`, listed in `models/index.json`; the root is a copy of the newest; see `hw/models.py`) | private |
+| trained model  | model `<user>/handwriting-fable-model` (every version under `models/<id>/`, listed in `models/index.json`; the root is a copy of the newest; research versions are listed apart, offered in the app's model list and never the newest: with no other version the app uses the root model, and a research version only when the root holds none; see `hw/models.py`) | private |
 | app            | static Space (app shell only: no data, no weights) | public |
 
 `<user>` is the signed-in account (`/api/whoami-v2`), never hard-coded.
