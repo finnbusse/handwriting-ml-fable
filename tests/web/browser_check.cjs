@@ -128,7 +128,7 @@ async function writes(browser, server, opts) {
       // the second visit: the page is served and controlled by the service worker, as on the Space
       await withLimit(page.evaluate(() => navigator.serviceWorker.ready.then(() => true)), 30000, 'service worker ready');
       await page.reload();
-      await page.waitForFunction(() => window.__hwReady).then(() => page.evaluate(() => window.__hwReady));
+      await page.waitForFunction(() => window.__hw && window.__hw.generate);
     }
     diag.features = await features(page);
     await page.waitForSelector('#gen-work:not([hidden])', { timeout: 60000 });
@@ -169,7 +169,9 @@ async function writes(browser, server, opts) {
   diag.errors = app ? app.errors.slice(0, 20) : [];
   diag.console = messages.slice(0, 30);
   diag.requestsFailed = failed.slice(0, 10);
-  L.check(`${opts.name}: no page errors`, diag.errors.filter((e) => !/Failed to load resource|ERR_/.test(e)).length === 0, diag.errors.join(' | ').slice(0, 600));
+  // (requests the mock does not answer are refused: each browser words that differently)
+  const real = diag.errors.filter((e) => !/Failed to load resource|ERR_|Cross-Origin Request Blocked|NS_ERROR_CONNECTION_REFUSED/.test(e));
+  L.check(`${opts.name}: no page errors`, real.length === 0, real.join(' | ').slice(0, 600));
   console.log(`DIAG ${JSON.stringify(diag)}`);
   if (app) {
     if (process.env.HW_SHOTS) await L.shot(app.page, `browser-${L.BROWSER}-${opts.name}`).catch(() => {});
@@ -177,23 +179,42 @@ async function writes(browser, server, opts) {
   }
 }
 
+// Firefox as people have it set up: each variant is a set of about:config values
+// (HW_FIREFOX_VARIANTS=1; the plain case only).
+const VARIANTS = [
+  { name: 'strict-privacy', prefs: { 'privacy.resistFingerprinting': true } },
+  { name: 'no-module-workers', prefs: { 'dom.workers.modules.enabled': false } },
+  { name: 'no-offscreen-canvas', prefs: { 'gfx.offscreencanvas.enabled': false } },
+  { name: 'no-site-data', prefs: { 'network.cookie.cookieBehavior': 2 } },
+  { name: 'no-wasm', prefs: { 'javascript.options.wasm': false } },
+];
+
 (async () => {
   const server = await L.start();
-  const browser = await L.launch();
-  console.log(`browser: ${L.BROWSER} ${browser.version()}`);
   const only = (process.env.CHECK_ONLY || '').split(',').filter(Boolean);
   const cases = [
     { name: 'plain' },
     { name: 'no-pen', pen: false },
     { name: 'fast-kernel', init: "if (!localStorage.getItem('hw.kernel')) localStorage.setItem('hw.kernel', 'wasm');" },
-    { name: 'service-worker', serviceWorkers: 'allow' },
+    // (WebKit's driver does not answer for Hugging Face once a service worker controls the page)
+    ...(L.BROWSER === 'webkit' ? [] : [{ name: 'service-worker', serviceWorkers: 'allow' }]),
   ];
   try {
+    const browser = await L.launch();
+    console.log(`browser: ${L.BROWSER} ${browser.version()}`);
     for (const c of cases) if (!only.length || only.includes(c.name)) await writes(browser, server, c);
+    await browser.close().catch(() => {});
+    if (L.BROWSER === 'firefox' && process.env.HW_FIREFOX_VARIANTS) {
+      for (const v of VARIANTS) {
+        if (only.length && !only.includes(v.name)) continue;
+        const b = await L.launch({ firefoxUserPrefs: v.prefs });
+        await writes(b, server, { name: v.name });
+        await b.close().catch(() => {});
+      }
+    }
   } catch (e) {
     console.error(e); L.check('check ran without exception', false, String(e));
   } finally {
-    await browser.close().catch(() => {});
     await server.close();
     for (const c of closers) await c();
   }

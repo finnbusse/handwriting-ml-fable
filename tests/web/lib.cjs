@@ -24,9 +24,9 @@ function summary() {
 /** The browser under test: Chromium, or with HW_BROWSER=firefox | webkit one of the others
  *  (browser_check.cjs; the other test files drive the pen through Chromium's CDP). */
 const BROWSER = process.env.HW_BROWSER || 'chromium';
-async function launch() {
+async function launch(opts = {}) {
   if (!pw[BROWSER]) throw new Error(`HW_BROWSER: chromium, firefox or webkit, not ${BROWSER}`);
-  return pw[BROWSER].launch(BROWSER === 'chromium' ? { args: ['--disable-gpu'] } : {});
+  return pw[BROWSER].launch(BROWSER === 'chromium' ? { args: ['--disable-gpu'] } : opts);
 }
 
 /**
@@ -70,7 +70,9 @@ async function newApp(browser, server, opts = {}) {
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   const cdp = BROWSER === 'chromium' ? await ctx.newCDPSession(page) : null;
   await page.goto(opts.url || server.url + (opts.hash || ''));
-  await page.waitForFunction(() => window.__hwReady).then(() => page.evaluate(() => window.__hwReady));
+  // (HW_NO_READY: an app whose start-up never finishes is still looked at, once its views stand)
+  if (process.env.HW_NO_READY) await page.waitForFunction(() => window.__hw && window.__hw.generate);
+  else await page.waitForFunction(() => window.__hwReady).then(() => page.evaluate(() => window.__hwReady));
   if (opts.writer) await setWriter(page, opts.writer);
   return { ctx, page, cdp, hfLog, errors };
 }

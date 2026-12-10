@@ -9,6 +9,11 @@ name: Browser-Prüfung (Schreiben in Firefox, WebKit und Chromium)
 
 on:
   workflow_dispatch:
+    inputs:
+      web_ref:
+        description: 'Optional: die App (Ordner web/) aus diesem Commit prüfen statt der aktuellen'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -31,6 +36,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Ältere App einsetzen
+        if: inputs.web_ref != ''
+        env:
+          WEB_REF: ${{ inputs.web_ref }}
+        run: git checkout "$WEB_REF" -- web && echo "HW_NO_READY=1" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -52,4 +64,5 @@ jobs:
         env:
           HW_BROWSER: ${{ matrix.browser }}
           HW_NEED_MODEL: "1"
+          HW_FIREFOX_VARIANTS: "1"
         run: node tests/web/browser_check.cjs
