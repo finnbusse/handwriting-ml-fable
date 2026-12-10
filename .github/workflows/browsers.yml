@@ -24,11 +24,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, browser: firefox }
-          - { os: ubuntu-latest, browser: firefox }
-          - { os: ubuntu-latest, browser: webkit }
-          - { os: windows-latest, browser: chromium }
-    name: ${{ matrix.browser }} (${{ matrix.os }})
+          - { os: windows-latest, browser: firefox, playwright: "1.63.0" }
+          - { os: ubuntu-latest, browser: firefox, playwright: "1.63.0" }
+          - { os: ubuntu-latest, browser: webkit, playwright: "1.63.0" }
+          - { os: windows-latest, browser: chromium, playwright: "1.63.0" }
+          # ältere Firefox-Versionen: jede Playwright-Version bringt ihren eigenen Firefox mit
+          - { os: windows-latest, browser: firefox, playwright: "1.54.0" }
+          - { os: windows-latest, browser: firefox, playwright: "1.46.0" }
+          - { os: windows-latest, browser: firefox, playwright: "1.36.0" }
+          - { os: windows-latest, browser: firefox, playwright: "1.25.0" }
+    name: ${{ matrix.browser }} (${{ matrix.os }}, Playwright ${{ matrix.playwright }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -58,7 +63,7 @@ jobs:
           ls -l tests/engine/fixtures
       - name: Browser einrichten
         run: |
-          npm install --no-save --no-package-lock playwright@1.63.0
+          npm install --no-save --no-package-lock playwright@${{ matrix.playwright }}
           npx playwright install --with-deps ${{ matrix.browser }}
       - name: Schreiben prüfen
         env:
