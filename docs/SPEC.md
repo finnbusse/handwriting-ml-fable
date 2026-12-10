@@ -354,6 +354,54 @@ sheet's ink is a stack of strips 512 device px tall, so a frame hands the
 compositor the strip or two the pen is in, not the whole sheet; the paper
 canvas grows by half at a time. Ink and paper hold at most 16 Mpx each; past
 that the ink is drawn again at a lower resolution.
+
+The paint worker proves itself before any canvas is handed over (a canvas once
+handed over can never be drawn on by the page again): it answers a probe (its own
+small OffscreenCanvas, a 2d context, a drawing) within 3 s (+1 s grace), and until
+then every call waits in order. No answer, an `error` or `messageerror` event or a
+"not ok" ends it: everything is drawn on the main thread. While it draws, the same
+events, a drawing step that throws inside the worker (caught there and reported) or
+a flush or check not answered within 5 s (+1 s) mean it is lost: it is ended, every
+canvas it had is replaced in the page by a fresh one (same class, style,
+attributes), and both views draw everything again from their own state (`onLost`),
+so what is written stays, a running pen goes on, pause and Fortsetzen still work and
+open flushes resolve. Once a visit, after the first text in each mode is written out
+(and the pen is done), an arrival check asks the worker what it drew (its canvases
+drawn down to at most 256 px) and draws the page's canvas elements down the same
+way: a part the worker clearly drew on (8 px or more) that the page reads back as
+empty, also on two more looks 0.6 s and 2 s later and with the worker asked again
+whether it still has that ink, means the frames do not reach the page;
+it falls back as above and is remembered on the device (`localStorage
+hw.paintLost`), so the next visit draws directly from the start. Neither side judges
+where a 4 × 4 test canvas does not read back exactly (Firefox resistFingerprinting
+adds noise or blanks), an empty text never gets there, and a hidden tab is not
+judged; nor is a drawing cleared, resized or dropped between the worker's look and
+the page's (a new text started): then the next text is checked. Later texts, and a
+text stopped with Abbrechen or Anhalten, only flush (still answering?). Firefox 155
+(Playwright's build) reads a handed-over canvas back through `drawImage` as drawn
+(once, after the page had stalled for 10 s, one read came back blank between reads
+with ink: hence the three looks);
+with resistFingerprinting or fingerprinting protection the 4 × 4 test fails and
+nothing is judged (`browser_check.cjs` checks in every browser and Firefox setting
+that a healthy worker is kept). Tested in Chromium with a worker script that cannot
+load, one that never answers, one that dies while the pen writes (Zettel and Seite),
+while paused and before Abbrechen, one whose drawing step throws, and one that
+answers but draws nothing; after each fallback the sheet equals the sheet drawn
+whole (`tests/web/test_hardening.cjs`).
+
+A text with no piece finished and no word from its engines for 60 s
+(`engine-client.js: STALL_MS`; an engine reports every 100 ms while it computes, so a
+long piece of up to 6 attempts on a slow device does not count) says "Das Schreiben kommt nicht voran.
+Brich ab und versuch es noch einmal." (Seite: "Halte an …"); the engines that hung
+are replaced after that run, so the next text or "Fortsetzen" starts with new ones.
+An engine whose worker died is replaced before the next text on the quick sheet.
+
+When the engine cannot start, the card says "Das Modell konnte nicht gestartet
+werden." with "Nochmal versuchen"; where the browser has no module workers (probed
+with a one-line module in a worker: the constructor does not throw in Firefox before
+114, the script fails afterwards) it says instead "Dieser Browser ist zu alt zum
+Schreiben. Bitte aktualisiere Firefox auf Version 114 oder neuer oder nimm einen
+aktuellen Chrome oder Edge." without a retry. There is no engine on the main thread.
 The UI typeface (Instrument Sans, OFL) is bundled in `web/fonts/`.
 
 ### 2.5.1 Seite: layout and PDF (`js/generate/document.js`, `pdf.js`)
@@ -599,7 +647,9 @@ reloaded.
   it has not shown yet). The view does not move by itself while paused, not for a
   rewritten word either; "Fortsetzen" follows the pen again.
 - Layout off the main thread (`pen.js: createLayouts`, a module worker; without one the
-  same code runs on the page): the plan once per run, each piece as it is written; the
+  same code runs on the page, and so does every layout once the worker fails, sends an
+  unreadable message or leaves a layout unanswered for 15 s: the largest document the
+  field takes, 2 448 pieces on 44 pages, lays out in 80-180 ms in Node): the plan once per run, each piece as it is written; the
   layout (at most one at a time, again afterwards if pieces came meanwhile) returns the
   document, the pen's order and the settled count; a page that came out as before is
   not sent again (the page keeps its object, so nothing about it is worked out again),
@@ -1042,6 +1092,37 @@ Schnell 1 523 Schritte/s (8,7-mal)"; about 3 s on a server core. It fails after
 30 s without an answer, or at once when its worker fails, with "Das Messen hat
 nicht geklappt."
 Technische Werte show the choice and how many pieces each kernel wrote.
+
+**Zeichnen** (Einstellungen, after Rechenkern, the same look): "Automatisch" (the
+paint worker where it proves itself, 2.5) and "Direkt" (always the main thread), with
+one line: "Direkt hilft, wenn das Blatt leer bleibt oder flackert." Kept on the device
+(`localStorage hw.paint`). Direkt takes effect at once (as a lost worker does);
+Automatisch at the next load, so the row "Gilt, sobald die Seite neu geladen ist."
+with **Neu laden** appears where the page draws directly now. Choosing Automatisch
+also forgets `hw.paintLost`; while that holds, a line says the app draws directly
+because the frames did not arrive, with **Nochmal versuchen** (forgets it, then Neu
+laden). Where the page draws directly for another reason this visit, one plain line
+says so; the technical reason is only in Diagnose. The lines are in a polite live
+region.
+
+**Diagnose** (the last section of Einstellungen): plain facts and the last 30 notes,
+kept in memory only (`js/diag.js`): app version, browser, window size and scaling,
+Zeichnen (im Hintergrund / direkt and why), Layout, Modell (ready and its kernel, or
+why it did not start), Rechenkern and the Seite workers, storage (IndexedDB as the
+start found it, localStorage probed), offline copy, in the copied text also whether the
+page runs embedded in another page, the graphics card with its largest surface (WebGL,
+asked once) and the number and largest size of the sheets' canvases, and under
+"Meldungen" the notes:
+page errors and unhandled rejections (message, file name without query, line), worker
+failures and the decisions above, named as the rows are. Einstellungen lists only
+Zeichnen, Layout, Modell, Speicher and Meldungen (the rest is in Technische Werte);
+**Kopieren** copies every row as plain text, and where the clipboard is not allowed
+puts the text in a field, marked, for the person to copy. `window.__hw.diag()`
+returns the same text for tests. Every line is scrubbed: tokens (`hf_…`, a key-like
+value after "Bearer" or "token"), addresses (only their file name) and the account
+and writer names, whole and each word of three letters or more, never appear, and the
+typed text and the handwriting are never read into it (tested after writing in both
+modes).
 `kernel.js` and `kernel.wasm` are in the service worker's shell (offline tested).
 
 ## 3. Python package `hw`
