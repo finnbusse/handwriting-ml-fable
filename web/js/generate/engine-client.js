@@ -15,6 +15,14 @@
 // cannot run, the workers compute in JavaScript and kernelStatus() says why.
 
 import { simdSupported, compileKernel } from '../engine/kernel.js';
+import { note } from '../diag.js';
+
+// A text with no piece finished and no word from its engines for this long says so (view.js,
+// page-view.js).  An engine reports every 100 ms while it computes (worker.js: progress), so
+// a long piece (up to 6 attempts, 20-40 s on a server core, minutes on a slow device) keeps
+// the note away; 60 s of silence means the engine is stuck.  Without it an engine that stops
+// answering, but does not fail, would leave "schreibt …" standing for good.
+export const STALL_MS = 60000;
 
 function cancelled() { const e = new Error('cancelled'); e.cancelled = true; return e; }
 
@@ -93,6 +101,7 @@ export function createEngine(manifest, buffer, { workerUrl = new URL('../engine/
   const me = {};                       // this engine in `asking`
   let fallback = null;                 // why it computes in JavaScript though 'wasm' was asked for
 
+  let heard = Date.now();               // the last message from the worker (STALL_MS)
   const ready = new Promise((resolve, reject) => { readyHandlers = { resolve, reject }; });
   ready.catch(() => {});
   lastModel = { manifest, buffer };
@@ -110,6 +119,7 @@ export function createEngine(manifest, buffer, { workerUrl = new URL('../engine/
     noteKernel(me, undefined);
     w.onmessage = (event) => {
       const m = event.data;
+      heard = Date.now();
       if (m.type === 'ready') {
         running = m.kernel;
         if (asked === 'wasm') noteKernel(me, fallback = m.kernel === 'wasm' ? null : (m.reason || 'file'));
@@ -130,6 +140,7 @@ export function createEngine(manifest, buffer, { workerUrl = new URL('../engine/
       }
     };
     w.onerror = (event) => {
+      note('Worker', `Modell: ${(event && event.message) || 'Fehler'}`);
       dead = new Error((event && event.message) || 'worker failed');
       readyHandlers.reject(dead);
       failAll(dead);
@@ -157,6 +168,8 @@ export function createEngine(manifest, buffer, { workerUrl = new URL('../engine/
     ready,
     /** The worker crashed or could not load the model; every writePiece() fails. */
     get failed() { return !!dead; },
+    /** When the worker last said anything (Date.now()); it reports while it computes. */
+    get heard() { return heard; },
     /** What computes: 'js' | 'wasm' (null until the worker is ready). */
     get kernel() { return running; },
     /** Why 'wasm' was asked for and JavaScript computes (null otherwise). */
@@ -213,6 +226,28 @@ export async function measureSpeed(o = {}) {
     if (r.wasm === null) why = e.kernelReason || (await kernelStatus()).reason || why;
     return { ...r, reason: r.wasm === null ? why : null };
   } finally { clearTimeout(timer); e.terminate(); }
+}
+
+/** Does this browser run module workers (every worker of the app is one)?  The constructor
+ *  does not tell: Firefox before 114 takes { type: 'module' } and the script fails afterwards
+ *  with a SyntaxError.  A worker made of a line only a module can run answers, or fails.
+ *  true | false | null (no answer within 3 s: not known). */
+let moduleProbe = null;
+export function moduleWorkers() {
+  if (!moduleProbe) {
+    moduleProbe = new Promise((resolve) => {
+      let w = null, url = null, timer = 0;
+      const done = (v) => { clearTimeout(timer); if (w) w.terminate(); if (url) URL.revokeObjectURL(url); resolve(v); };
+      timer = setTimeout(() => done(null), 3000);
+      try {
+        url = URL.createObjectURL(new Blob(['export const x = 1; postMessage(x);'], { type: 'text/javascript' }));
+        w = new Worker(url, { type: 'module' });
+        w.onmessage = () => done(true);
+        w.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); done(false); };
+      } catch (_) { done(false); }
+    });
+  }
+  return moduleProbe;
 }
 
 /** How many engines a device can spare for writing pages: one core stays with the
@@ -292,6 +327,8 @@ export function createEnginePool(manifest, buffer, size = poolSize(), o = {}) {
   return {
     ready,
     get size() { return engines.length; },
+    /** When any of the engines last said anything (createEngine: heard). */
+    get heard() { return Math.max(0, ...engines.map((e) => e.heard || 0)); },
     writePiece(job) {
       return new Promise((resolve, reject) => {
         const { first, ...rest } = job;

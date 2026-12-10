@@ -13,6 +13,13 @@
 // page; laid out on the page as before, 40 tasks over 50 ms.  A page that came out as before
 // is not sent again (the page keeps its object), the strokes of the others are handed over.
 import { layoutDocument, typicalSize } from './document.js';
+import { decide, note, limit } from '../diag.js';
+
+// A layout the worker has not answered within this long is done here, and so is every one
+// after it.  The largest document the page takes (40 000 characters: 2 448 pieces, 44 pages
+// of lists and boxes) takes 80-180 ms to lay out in Node, about five times that on the page
+// with the CPU slowed 4x (see above): 15 s leaves room for a slow phone many times over.
+const LAYOUT_MS = 15000;
 
 // The page's typical letter size is the median of the first pieces only (document.js:
 // typicalSize), so that nothing shown moves while the rest arrives.  The pen writes only what
@@ -235,9 +242,9 @@ export function createLayouts() {
   const waiting = new Map();
   let worker = null, seq = 0;
   const local = (id, settings) => layoutRun(runs.get(id), settings);
-  const fallback = () => {          // no worker (any more): what was asked of it is done here
-    if (worker) { worker.terminate(); worker = null; }
-    for (const [s, w] of waiting) { waiting.delete(s); w.resolve(local(w.id, w.settings)); }
+  const fallback = (why) => {       // no worker (any more): what was asked of it is done here
+    if (worker) { worker.onmessage = worker.onerror = worker.onmessageerror = null; worker.terminate(); worker = null; decide('layout', 'direkt', why); }
+    for (const [s, w] of waiting) { waiting.delete(s); clearTimeout(w.timer); w.resolve(runs.has(w.id) ? local(w.id, w.settings) : null); }
   };
   try {
     worker = new Worker(new URL('./pen.js', import.meta.url), { type: 'module' });
@@ -245,6 +252,7 @@ export function createLayouts() {
       const m = e.data, w = waiting.get(m.seq);
       if (!w) return;
       waiting.delete(m.seq);
+      clearTimeout(w.timer);
       if (m.gone) { w.resolve(null); return; }
       const prev = last.get(m.id) || [];
       const pages = m.pages.map((p, k) => (p.same ? prev[k] : p));
@@ -253,8 +261,10 @@ export function createLayouts() {
       if (r && m.typical !== undefined) r.typical = m.typical;
       w.resolve({ doc: { ...m.doc, pages }, order: m.order, settled: m.settled, fixed: m.fixed });
     };
-    worker.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); fallback(); };
-  } catch (_) { worker = null; }
+    worker.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); note('Worker', `Layout: ${(e && e.message) || 'Fehler'}`); fallback(`Worker-Fehler: ${(e && e.message) || 'startet nicht'}`); };
+    worker.onmessageerror = () => fallback('Nachricht nicht lesbar');
+    decide('layout', 'im Hintergrund');
+  } catch (e) { worker = null; decide('layout', 'direkt', `Worker: ${e && e.name}`); }
   return {
     get offThread() { return !!worker; },
     /** A new run; from / map: the pieces it takes over from run `from` (map[i] its index there, or -1). */
@@ -275,7 +285,12 @@ export function createLayouts() {
     layout(id, settings) {
       if (!runs.has(id)) return Promise.resolve(null);
       if (!worker) return Promise.resolve(local(id, settings));
-      return new Promise((resolve) => { const s = ++seq; waiting.set(s, { resolve, id, settings }); worker.postMessage({ op: 'layout', id, seq: s, settings }); });
+      return new Promise((resolve) => {
+        const s = ++seq;
+        const timer = setTimeout(() => { if (waiting.has(s)) fallback('keine Antwort beim Layout'); }, limit('layout', LAYOUT_MS));
+        waiting.set(s, { resolve, id, settings, timer });
+        worker.postMessage({ op: 'layout', id, seq: s, settings });
+      });
     },
     drop(id) { runs.delete(id); last.delete(id); if (worker) worker.postMessage({ op: 'drop', id }); },
   };

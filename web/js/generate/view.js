@@ -18,7 +18,8 @@ import { createNormalizer } from '../engine/engine.js';
 import { createPageWriter } from './page-writer.js';
 import { toSVG, toCanvas, lookColors, normalizeLook, lookFromCapture, INKS, DEFAULT_LOOK } from './render.js';
 import { createPainterClient, STRIP } from './paint-worker.js';
-import { createEngine } from './engine-client.js';
+import { createEngine, moduleWorkers, STALL_MS } from './engine-client.js';
+import { decide, note, limit } from '../diag.js';
 import { createModelStore } from './model-store.js';
 import { createPageView } from './page-view.js';
 import { normalize as normalizeDisplay, WIDTHS as CAPTURE_WIDTHS } from '../capture/ink.js';
@@ -96,6 +97,13 @@ export function createGenerateView(deps) {
   const painter = createPainterClient();
   painter.attach('paper', el.lines);
   const strips = [];                                    // the ink's canvases, top down
+  // The paint worker lost (paint-worker.js): fresh canvases, drawn here, everything anew.
+  painter.onLost((fresh) => {
+    el.lines = fresh.get(el.lines) || el.lines;
+    strips.forEach((c, k) => { strips[k] = fresh.get(c) || c; });
+    size.ink.w = 0; S.sheetKey = ''; held = null;      // fit() sizes them, paintSheet() draws the paper
+    redrawAll();
+  });
   const size = { ink: { w: 0, h: 0, css: 0 }, paper: { w: 0, h: 0, css: 0 } };   // bitmaps (device px; ink: all strips), room (CSS px)
   // The word being written is drawn over a copy of what lies under its box, put back every
   // frame.  Clearing all the ink every frame and copying it back from a second canvas moves
@@ -135,6 +143,7 @@ export function createGenerateView(deps) {
       checksum: 'Das geladene Modell ist beschädigt und wird nicht benutzt. Bitte versuch es noch einmal.',
       auth: 'Deine Anmeldung gilt nicht mehr. Bitte melde dich neu an.',
       broken: 'Das Modell konnte nicht gestartet werden.',
+      old: 'Dieser Browser ist zu alt zum Schreiben. Bitte aktualisiere Firefox auf Version 114 oder neuer oder nimm einen aktuellen Chrome oder Edge.',
     };
     el.card.dataset.kind = kind;
     el.cardText.textContent = texts[kind];
@@ -196,9 +205,14 @@ export function createGenerateView(deps) {
     catch (e) {
       console.error(e);
       engine.terminate();
-      if (!S.engine) showCard('broken');
+      // A browser without module workers cannot run the engine at all: it says so, and a
+      // retry would not help (no button).
+      const modules = await moduleWorkers();
+      decide('engine', 'startet nicht', modules === false ? 'keine Modul-Worker' : (e && e.message) || 'Fehler');
+      if (!S.engine) showCard(modules === false ? 'old' : 'broken');
       return;
     }
+    decide('engine', 'bereit', `Rechenkern ${engine.kernel === 'wasm' ? 'Schnell' : 'Bisher'}`);
     const old = S.engine;
     const normalizer = createNormalizer(ready.charset);
     S.engine = engine; S.engineUser = entry.user; S.sha = entry.manifest.sha256; S.entry = entry; S.ready = ready;
@@ -591,6 +605,7 @@ export function createGenerateView(deps) {
 
   async function run(text) {
     if (!S.engine || S.phase === 'writing') return;
+    if (S.engine.failed) { await renewEngine(); if (!S.engine || S.engine.failed || S.phase === 'writing') return; }
     text = String(text || '').replace(/\r/g, '');
     const norm = text.split('\n').map((l) => S.normalizer.normalize(l)).join('\n');
     setNote(el.note, ''); setNote(el.bad, '');
@@ -613,6 +628,7 @@ export function createGenerateView(deps) {
     el.canvas.style.height = '0px';
     el.busyText.textContent = 'schreibt …';
     S.pageWriter = S.writer;
+    S.stalled = false; watchStall(mine);
     syncUi();
 
     const writer = S.writer;
@@ -627,6 +643,7 @@ export function createGenerateView(deps) {
     } catch (e) {
       if (!e || !e.cancelled) { console.error(e); setNote(el.note, 'Beim Schreiben ist etwas schiefgegangen. Bitte versuch es noch einmal.'); }
     }
+    clearTimeout(stallTimer);
     if (mine !== S.runId) return;
     S.phase = 'idle';
     unfollow();
@@ -634,8 +651,51 @@ export function createGenerateView(deps) {
     if (S.cancelled) { settleAll(); setNote(el.note, S.page ? 'Abgebrochen. Was schon geschrieben ist, bleibt stehen.' : 'Abgebrochen.'); }
     setNote(el.bad, S.bad ? badText(S.bad) : '');
     syncUi();
+    if (S.stalled) { S.stalled = false; await renewEngine(); }     // it stopped answering: the next text gets a new one
+    else if (page && !S.cancelled) checkArrival();
+    else painter.flush();           // stopped or failed: is the paint worker still answering?  (paint-worker.js: ask)
     await takePendingModel();
     save();
+  }
+
+  let stallTimer = 0;
+  /** No piece finished and no word from the engine for STALL_MS (engine-client.js): the note
+   *  says so; "Abbrechen" is the way out.  An engine still computing reports every 100 ms, so
+   *  a long piece on a slow device waits on. */
+  function watchStall(mine, wait = limit('stall', STALL_MS)) {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      if (mine !== S.runId || S.phase !== 'writing') return;
+      const quiet = Date.now() - (S.engine ? S.engine.heard : 0);
+      if (quiet < limit('stall', STALL_MS)) { watchStall(mine, limit('stall', STALL_MS) - quiet); return; }
+      S.stalled = true;
+      note('Schreiben', `seit ${Math.round(limit('stall', STALL_MS) / 1000)} s kein Stück fertig und keine Antwort vom Modell (Zettel)`);
+      setNote(el.note, 'Das Schreiben kommt nicht voran. Brich ab und versuch es noch einmal.');
+    }, limit('stall', STALL_MS));
+  }
+
+  /** A fresh engine for the model in use (its worker died or stopped answering). */
+  async function renewEngine() {
+    const entry = S.entry;
+    if (!entry) return;
+    if (S.engine) S.engine.terminate();
+    S.engine = null;
+    await useModel(entry, S.trainedOn);
+  }
+
+  // Once a visit, after the first text on the sheet is written out: do the paint worker's
+  // frames reach the page (paint-worker.js: verify)?  Not while hidden; then the next text.
+  let arrived = false;
+  function checkArrival() {
+    if (!painter.offThread) return;
+    if (arrived) { painter.flush(); return; }     // still answering? (paint-worker.js: ask)
+    const go = () => {
+      if (S.raf) { setTimeout(go, 250); return; }            // the pen is still writing
+      if (arrived || !S.visible || S.mode !== 'zettel' || S.phase === 'writing' || !painter.offThread) return;
+      arrived = true;
+      painter.verify(['paper', 'ink']).then((r) => { if (r === 'unsure') arrived = false; });   // a new text came between: after that one
+    };
+    go();
   }
 
   async function takePendingModel() {
@@ -677,6 +737,8 @@ export function createGenerateView(deps) {
   }
 
   function onPiece({ page, fresh, problems }) {
+    if (S.stalled) { S.stalled = false; setNote(el.note, ''); }
+    watchStall(S.runId);
     S.page = page;
     S.total += wordPoints(fresh);
     if (problems.length) S.bad++;
@@ -912,6 +974,8 @@ export function createGenerateView(deps) {
   return {
     init, show, hide, refresh,
     info: () => ms.info(),
+    /** The paint client (paint-worker.js), for Einstellungen: Zeichnen and Diagnose. */
+    painter,
     /** For tests: resolves once both sheets show everything drawn so far (the drawing runs in a worker). */
     painted: async () => { await painter.flush(); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); },
     /** For tests: the ink's strips put together on one canvas. */

@@ -12,12 +12,13 @@ import {
 } from './document.js';
 import { lookColors, drawDocumentPage, BOLD } from './render.js';
 import { documentToPDF, pdfFileName } from './pdf.js';
-import { createEnginePool, poolSize } from './engine-client.js';
+import { createEnginePool, poolSize, STALL_MS } from './engine-client.js';
 import { createLayouts, FIRST_PIECES } from './pen.js';
 import { parseMarkup, plainText, detectFormat } from './markup.js';
 import { unwrapLines } from './unwrap.js';
 import { createFormatHelp } from './format-help.js';
 import { createEditor } from './editor-tools.js';
+import { decide, note as diagNote, limit } from '../diag.js';
 
 // animate: null until the writer sets "Schreiben zeigen" (then: on unless the system asks for less motion)
 export const PAGE_DEFAULTS = Object.freeze({ text: '', paper: 'liniert', size: 'mittel', textLayer: true, format: 'auto', unwrap: true, animate: null });
@@ -82,6 +83,13 @@ export function createPageView(deps) {
   };
   let token = 0, runs = 0;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  // The paint worker lost (paint-worker.js): every page gets its fresh canvas and is drawn
+  // again whole, with what the pen has written so far.
+  painter.onLost((fresh) => {
+    for (const f of P.frames) { f.canvas = fresh.get(f.canvas) || f.canvas; f.key = ''; f.drawn = new Map(); }
+    P.done.clear(); P.held = null;
+    schedule();
+  });
 
   // ---------- engines ----------
 
@@ -91,6 +99,7 @@ export function createPageView(deps) {
     if (P.pool) P.pool.terminate();
     P.pool = createEnginePool(m.entry.manifest, m.entry.buffer, poolSize());
     P.poolSha = sha;
+    decide('pool', `${P.pool.size} Worker für Seite`);
     return P.pool;
   }
 
@@ -496,7 +505,7 @@ export function createPageView(deps) {
 
   /** The pen is done with the run: everything stays as it is, the following ends. */
   function finished() {
-    if (P.phase !== 'writing') unfollow();
+    if (P.phase !== 'writing') { unfollow(); setTimeout(checkArrival, 100); }
     sync();
   }
 
@@ -868,6 +877,7 @@ export function createPageView(deps) {
       if (r.written[i] || r.cancelled) return;
       r.asked++;
       jobs.push(writeChecked(pool, r, i, pieceSeed(r.seed, i, 0), false).then((w) => {
+        if (mine === token) watchStall(mine, pool);
         if (r !== P.run || r.version[i]) return;            // replaced meanwhile by a rewrite
         r.written[i] = w;
         r.done = r.written.filter(Boolean).length;
@@ -880,8 +890,17 @@ export function createPageView(deps) {
         schedule();
       }));
     });
+    watchStall(mine, pool);
     const outcome = await Promise.allSettled(jobs);
+    clearTimeout(stallTimer);
     if (mine !== token) return;
+    if (P.stalled) {
+      // an engine stopped answering: "Fortsetzen" starts with new ones
+      P.stalled = false;
+      note('');
+      pool.terminate();
+      if (P.pool === pool) { P.pool = null; P.poolSha = null; }
+    }
     const failed = outcome.find((o) => o.status === 'rejected' && !(o.reason && o.reason.cancelled));
     if (r.prev && (failed || r.cancelled) && P.view !== r) {
       // an update stopped before anything of it is shown: the document before it stays as it
@@ -916,12 +935,41 @@ export function createPageView(deps) {
     if (r.prev) { layouts().drop(r.prev.id); r.prev = null; }
     r.ms = performance.now() - r.start;
     P.phase = 'idle';
-    if (!engaged(r.pen)) unfollow();         // with the pen, the view follows it to its end
+    // with the pen, the view follows it to its end; stopped or failed: is the paint worker
+    // still answering?  (paint-worker.js: ask)
+    if (!engaged(r.pen)) { unfollow(); setTimeout(failed || r.cancelled ? () => painter.flush() : checkArrival, 300); }
     relayout();
     sync();
     schedule();
     save();
     idleCheck();
+  }
+
+  let stallTimer = 0;
+  /** No piece finished and no word from the engines for STALL_MS (view.js): the note says so;
+   *  "Anhalten" is the way out. */
+  function watchStall(mine, pool, wait = limit('stall', STALL_MS)) {
+    clearTimeout(stallTimer);
+    if (P.stalled) { P.stalled = false; note(''); }
+    stallTimer = setTimeout(() => {
+      if (mine !== token || P.phase !== 'writing') return;
+      const quiet = Date.now() - pool.heard;
+      if (quiet < limit('stall', STALL_MS)) { watchStall(mine, pool, limit('stall', STALL_MS) - quiet); return; }
+      P.stalled = true;
+      diagNote('Schreiben', `seit ${Math.round(limit('stall', STALL_MS) / 1000)} s kein Stück fertig und keine Antwort vom Modell (Seite)`);
+      note('Das Schreiben kommt nicht voran. Halte an und versuch es noch einmal.');
+    }, limit('stall', STALL_MS));
+  }
+
+  // Once a visit, after the first document is written out and the pen is done: do the paint
+  // worker's frames reach the first page (paint-worker.js: verify)?
+  let arrived = false;
+  function checkArrival() {
+    if (!painter.offThread) return;
+    if (arrived) { painter.flush(); return; }     // still answering? (paint-worker.js: ask)
+    if (!P.visible || !P.active || P.phase === 'writing' || !P.done.has(0)) return;
+    arrived = true;
+    painter.verify(['page0']).then((r) => { if (r === 'unsure') arrived = false; });   // redrawn meanwhile: after the next text
   }
 
   function cancel() {
