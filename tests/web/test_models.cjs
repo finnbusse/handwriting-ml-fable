@@ -3,7 +3,8 @@
 //   versions by itself; a chosen version, remembered, downloaded once and cached
 //   (at most three on the device); a chosen version that disappears; the status line
 //   with date and time; the sheet keeps its text on a switch; an old repo without an
-//   index; touch targets; screenshots.
+//   index; research versions (listed last, never "Neuestes", not even from the cache
+//   while the repo is out of reach); touch targets; screenshots.
 // Needs the small test model in tests/engine/fixtures (not in git); skipped without it.
 const fs = require('fs');
 const path = require('path');
@@ -41,6 +42,7 @@ const ROOT_V = variant(9);
 function repo(init = {}) {
   const st = Object.assign({ versions: [V1, V2, V3], index: true, gets: [] }, init);
   st.handler = async (req) => {
+    if (st.down) return 'abort';                           // no connection
     const u = new URL(req.url);
     if (u.pathname === '/api/whoami-v2') return { status: 200, body: { name: L.FAKE_USER } };
     if (!u.pathname.startsWith(REPO)) return null;
@@ -49,10 +51,14 @@ function repo(init = {}) {
     const nf = { status: 404, headers: { 'x-error-code': 'EntryNotFound' } };
     if (file === 'models/index.json') {
       if (!st.index) return nf;
-      const models = st.versions.map((v) => v.entry).sort((a, b) => b.created.localeCompare(a.created));
-      return { status: 200, body: { format: 1, updated: '2026-11-26T09:00:00Z', models } };
+      // as hw/models.py writes it: research versions in a list of their own, the key only when there are any
+      const all = st.versions.map((v) => v.entry).sort((a, b) => b.created.localeCompare(a.created));
+      const body = { format: 1, updated: '2026-11-26T09:00:00Z', models: all.filter((e) => !e.research) };
+      if (all.some((e) => e.research)) body.research = all.filter((e) => e.research);
+      return { status: 200, body };
     }
-    const root = st.index ? st.versions.slice().sort((a, b) => b.entry.created.localeCompare(a.entry.created))[0] : ROOT_V;
+    // the root copy: the newest ordinary version (none when there are research versions only), or what `root` says
+    const root = st.root || (st.index ? st.versions.filter((v) => !v.entry.research).sort((a, b) => b.entry.created.localeCompare(a.entry.created))[0] : ROOT_V);
     const m = /^models\/([^/]+)\/(.+)$/.exec(file);
     const v = m ? st.versions.find((x) => x.entry.id === m[1]) : root;
     const name = m ? m[2] : file;
@@ -198,6 +204,111 @@ async function otherWriterAndOldRepo(browser, server) {
   await A.ctx.close();
 }
 
+async function researchVersions(browser, server) {
+  // a research version: newer than everything else and the current writer's own, and still never "Neuestes"
+  const R = version(6, 'hw-rnn-model-finn-20261210-191400', { writer: 'finn', created: '2026-12-10T19:14:00Z', lines: 188, note: 'LoRA Rang 16', research: true });
+  const r = repo({ versions: [V1, V2, V3, R] });
+  let A = await L.newApp(browser, server, { signedIn: true, hf: r.handler, writer: 'Finn' });
+  let page = A.page;
+  await setWriters(page);
+  await page.click('a[data-route="schreiben"]');
+  await ready(page);
+  await until(async () => { const d = await dbg(page); return d.version === V3.entry.id && d.models.length === 4; }).catch(() => {});
+  L.check('research: "Neuestes" is the writer\'s newest ordinary version', (await dbg(page)).sha === V3.manifest.sha256 && binGets(r, R) === 0 && binGets(r, V3) === 1);
+  L.check('research: the status line names the ordinary version', (await info(page)) === `Modell vom ${await localWhen(page, V3.entry.created)}`, await info(page));
+  await openMore(page);
+  const opts = await options(page);
+  L.check('research: listed last, after all older versions', JSON.stringify(opts.map((o) => o[0])) === JSON.stringify(['newest', V3.entry.id, V2.entry.id, V1.entry.id, R.entry.id]), JSON.stringify(opts));
+  L.check('research: named as such at the front, and only it', /^Forschung · 10\. Dez\. 2026, \d\d:14 · 188 Zeilen · LoRA Rang 16$/.test(opts[4][1]) && opts.slice(0, 4).every((o) => !/Forschung/.test(o[1])), opts[4][1]);
+  // chosen by hand it is used, and stays through a look for news and a reload
+  await page.selectOption('#gen-model-pick', R.entry.id);
+  await until(async () => (await dbg(page)).version === R.entry.id);
+  L.check('research: can be chosen', (await dbg(page)).sha === R.manifest.sha256 && binGets(r, R) === 1
+    && (await info(page)) === `Jetzt in Gebrauch: Forschungsmodell vom ${await localWhen(page, R.entry.created)}`, await info(page));
+  const wide = page.viewportSize();
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.evaluate(() => document.getElementById('gen-model-row').scrollIntoView({ block: 'center' }));
+  L.check('research: on a phone the chosen entry still begins with "Forschung" and nothing scrolls sideways',
+    (await page.$eval('#gen-model-pick', (p) => p.options[p.selectedIndex].textContent)).startsWith('Forschung · ')
+    && await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1
+      && document.getElementById('gen-model-pick').getBoundingClientRect().right <= window.innerWidth + 1));
+  await page.setViewportSize(wide);
+  await page.evaluate(() => window.__hw.generate.refresh());
+  await page.reload(); await page.waitForFunction(() => window.__hwReady);
+  await ready(page);
+  await until(async () => { const d = await dbg(page); return d.version === R.entry.id && d.models.length === 4; });
+  L.check('research: the choice is remembered', (await dbg(page)).choice === R.entry.id && binGets(r, R) === 1);
+  // back to "Neuestes" while the repo is out of reach: the ordinary version that is on the device takes over
+  // at once, although the research version was used last ...
+  await openMore(page);
+  r.down = true;
+  await page.selectOption('#gen-model-pick', 'newest');
+  await until(async () => (await dbg(page)).sha === V3.manifest.sha256).catch(() => {});
+  L.check('research: without a connection "Neuestes" takes the ordinary version from the device', (await dbg(page)).sha === V3.manifest.sha256 && (await dbg(page)).choice === 'newest'
+    && (await info(page)) === `Jetzt in Gebrauch: Modell vom ${await localWhen(page, V3.entry.created)}`, `${(await dbg(page)).version} | ${await info(page)}`);
+  // ... and so does the next start
+  await page.reload(); await page.waitForFunction(() => window.__hwReady);
+  await ready(page);
+  L.check('research: a start without a connection begins with the ordinary version', (await dbg(page)).sha === V3.manifest.sha256
+    && (await info(page)) === `Modell vom ${await localWhen(page, V3.entry.created)}`, `${(await dbg(page)).version} | ${await info(page)}`);
+  // with the repo back, a look for news does not bring the research version back and announces no new model
+  r.down = false;
+  await page.evaluate(() => window.__hw.generate.refresh());
+  await until(async () => (await dbg(page)).models.length === 4).catch(() => {});
+  L.check('research: "Neuestes" stays with the ordinary version', (await dbg(page)).sha === V3.manifest.sha256 && (await dbg(page)).choice === 'newest'
+    && binGets(r, V3) === 1 && !/Neues Modell/.test(await info(page)), await info(page));
+  let errs = A.errors.filter((e) => !/Failed to load resource|ERR_|net::/.test(e));
+  L.check('research: no page errors', errs.length === 0, errs.join(' | '));
+  await A.ctx.close();
+
+  // a device on which no writer was ever chosen: the newest ordinary version of all
+  const r2 = repo({ versions: [V1, V2, V3, R] });
+  A = await L.newApp(browser, server, { signedIn: true, hf: r2.handler, hash: '#/schreiben' });
+  await ready(A.page);
+  await until(async () => (await dbg(A.page)).version === V3.entry.id);
+  L.check('research: without a writer, too, "Neuestes" is an ordinary version', (await dbg(A.page)).sha === V3.manifest.sha256 && binGets(r2, R) === 0);
+  await A.ctx.close();
+
+  // a writer whose only version is a research version: the newest ordinary version of all, not that one
+  const RA = version(7, 'hw-rnn-model-anna-20261211-080000', { writer: 'anna', created: '2026-12-11T08:00:00Z', lines: 30, research: true });
+  const r4 = repo({ versions: [V1, V3, RA] });
+  A = await L.newApp(browser, server, { signedIn: true, hf: r4.handler, writer: 'Anna' });
+  await setWriters(A.page);
+  await A.page.click('a[data-route="schreiben"]');
+  await ready(A.page);
+  await until(async () => { const d = await dbg(A.page); return d.sha && d.models.length === 3; });
+  await A.page.waitForTimeout(400);
+  L.check('research: a writer with nothing but a research version gets the newest ordinary one', (await dbg(A.page)).version === V3.entry.id && binGets(r4, RA) === 0, (await dbg(A.page)).version);
+  await A.ctx.close();
+
+  // a repo that lists research versions only, next to an older model in its root (published before there were
+  // versions): "Neuestes" is that root model, as in app versions that do not know research versions
+  const r5 = repo({ versions: [R], root: ROOT_V });
+  A = await L.newApp(browser, server, { signedIn: true, hf: r5.handler, hash: '#/schreiben' });
+  await ready(A.page);
+  await until(async () => { const d = await dbg(A.page); return d.sha === ROOT_V.manifest.sha256 && d.models.length === 1; }).catch(() => {});
+  await openMore(A.page);
+  L.check('research: next to an older root model, "Neuestes" is the root model', (await dbg(A.page)).sha === ROOT_V.manifest.sha256 && binGets(r5, R) === 0
+    && JSON.stringify((await options(A.page)).map((o) => o[0])) === JSON.stringify(['newest', R.entry.id]) && (await info(A.page)) === 'Modell vom 20. November 2026',
+    `${(await dbg(A.page)).version} | ${await info(A.page)}`);
+  await A.page.selectOption('#gen-model-pick', R.entry.id);
+  await until(async () => (await dbg(A.page)).sha === R.manifest.sha256).catch(() => {});
+  await A.page.selectOption('#gen-model-pick', 'newest');
+  await until(async () => (await dbg(A.page)).sha === ROOT_V.manifest.sha256).catch(() => {});
+  L.check('research: ... it can be chosen there and left again', binGets(r5, R) === 1 && (await dbg(A.page)).sha === ROOT_V.manifest.sha256
+    && (await info(A.page)) === 'Jetzt in Gebrauch: Modell vom 20. November 2026', await info(A.page));
+  await A.ctx.close();
+
+  // nothing but research versions in the repo, and no model in its root: better one of them than no model
+  const r3 = repo({ versions: [R] });
+  A = await L.newApp(browser, server, { signedIn: true, hf: r3.handler, hash: '#/schreiben' });
+  await ready(A.page);
+  await until(async () => (await dbg(A.page)).version === R.entry.id).catch(() => {});
+  L.check('research: the only model there is gets used, and is named', (await dbg(A.page)).sha === R.manifest.sha256
+    && (await info(A.page)) === `Forschungsmodell vom ${await localWhen(A.page, R.entry.created)}`, await info(A.page));
+  await A.ctx.close();
+}
+
 async function looks(browser, server) {
   for (const [scheme, vp, tag] of [['light', { width: 412, height: 915 }, 'phone'], ['dark', { width: 412, height: 915 }, 'phone-dark'], ['dark', { width: 1280, height: 800 }, 'tablet-dark']]) {
     const r = repo();
@@ -222,11 +333,10 @@ async function looks(browser, server) {
   const server = await L.start();
   const browser = await L.launch();
   try {
-    await main(browser, server);
-    await otherWriterAndOldRepo(browser, server);
-    await looks(browser, server);
-  } catch (e) {
-    console.error(e); L.check('test ran without exception', false, String(e && e.stack || e));
+    for (const part of [main, otherWriterAndOldRepo, researchVersions, looks]) {     // one part that breaks does not hide the others
+      try { await part(browser, server); }
+      catch (e) { console.error(e); L.check(`${part.name} ran without exception`, false, String(e && e.stack || e)); }
+    }
   } finally {
     await browser.close(); await server.close();
   }

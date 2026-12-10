@@ -46,17 +46,31 @@ function checkManifest(m) {
   return m;
 }
 
-/** The usable entries of models/index.json (newest first), or null. */
+/**
+ * The usable entries of models/index.json, or null: the versions that can be the one in use
+ * (newest first), then the research versions (the index's own list "research", see
+ * hw/models.py), which are only ever chosen by hand.  `research` is true on those and
+ * false or absent on all others.
+ */
 export function readIndex(j) {
   if (!j || typeof j !== 'object' || j.format !== 1 || !Array.isArray(j.models)) return null;
-  const models = j.models.filter((m) => m && typeof m.id === 'string' && typeof m.path === 'string' && /^models\/[^/]+$/.test(m.path));
-  models.sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')) || b.id.localeCompare(a.id));
+  const usable = (list) => (Array.isArray(list) ? list : [])
+    .filter((m) => m && typeof m.id === 'string' && typeof m.path === 'string' && /^models\/[^/]+$/.test(m.path))
+    .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')) || b.id.localeCompare(a.id));
+  const usual = usable(j.models).filter((m) => m.research !== true)
+    .map((m) => ('research' in m ? Object.assign({}, m, { research: false }) : m));
+  const seen = new Set(usual.map((m) => m.id));
+  const research = usable((Array.isArray(j.research) ? j.research : []).concat(j.models.filter((m) => m && m.research === true)))
+    .filter((m) => !seen.has(m.id) && seen.add(m.id))
+    .map((m) => Object.assign({}, m, { research: true }));
+  const models = usual.concat(research);
   return models.length ? { models } : null;
 }
 
-/** "newest": the current writer's newest, else the newest of all. */
+/** "newest": the current writer's newest, else the newest of all; never a research version (null when the index lists no other). */
 export function newestFor(index, writer) {
-  return (writer && index.models.find((m) => m.writer === writer)) || index.models[0];
+  const usual = index.models.filter((m) => !m.research);
+  return (writer && usual.find((m) => m.writer === writer)) || usual[0] || null;
 }
 
 export function createModelStore({ store = defaultStore, hf = defaultHf, fileTimeoutMs = 30000, quickTimeoutMs = 8000, idleMs = 30000 } = {}) {
@@ -81,7 +95,8 @@ export function createModelStore({ store = defaultStore, hf = defaultHf, fileTim
 
   async function touch(slot, entry) {
     const t = await table();
-    t[slot] = { sha: String(entry.manifest.sha256).toLowerCase(), user: entry.user, versionId: entry.version ? entry.version.id : null, usedAt: Date.now() };
+    t[slot] = { sha: String(entry.manifest.sha256).toLowerCase(), user: entry.user, versionId: entry.version ? entry.version.id : null,
+      research: !!(entry.version && entry.version.research), usedAt: Date.now() };
     try { await store.kvSet(TABLE, t); } catch (_) {}
   }
 
@@ -117,12 +132,13 @@ export function createModelStore({ store = defaultStore, hf = defaultHf, fileTim
 
   /**
    * A cached model this device may use right now (signed out, or cached for this very
-   * account): the chosen version when it is here, else the one used last.
+   * account): the chosen version when it is here, else the one used last -- a research
+   * version only when no other is here.
    */
   async function usableCache(choice = 'newest') {
     const user = hf.userName();
     const { t, known } = await slotsFor(user);
-    const pref = choice !== 'newest' ? known.filter((s) => t[s] && t[s].versionId === choice) : [];
+    const pref = known.filter((s) => (choice !== 'newest' ? t[s] && t[s].versionId === choice : !(t[s] && t[s].research)));
     const order = pref.concat(known.filter((s) => !pref.includes(s)));
     for (const s of order) {
       const e = await readSlot(s);
@@ -239,10 +255,18 @@ export function createModelStore({ store = defaultStore, hf = defaultHf, fileTim
       }
       version = version || newestFor(index, writer);
     }
-    const base = version ? `${version.path}/` : '';
+    // No version (an older repo without an index, or one that lists research versions only): the root model.
+    let base = version ? `${version.path}/` : '';
     const { t, known } = await slotsFor(user);
-    const anyCached = known.some((s) => t[s]);
-    const manifest = checkManifest(await getJson(repo, `${base}model.json`, anyCached ? quickTimeoutMs : fileTimeoutMs, signal));
+    const wait = known.some((s) => t[s]) ? quickTimeoutMs : fileTimeoutMs;
+    let manifest;
+    try { manifest = checkManifest(await getJson(repo, `${base}model.json`, wait, signal)); }
+    catch (e) {
+      // Research versions only, and no model in the root either: better one of them than none.
+      if (!(e.kind === 'nomodel' && index && !version)) throw e;
+      version = index.models[0]; base = `${version.path}/`;
+      manifest = checkManifest(await getJson(repo, `${base}model.json`, wait, signal));
+    }
     const sha = manifest.sha256.toLowerCase();
     const hit = await findBySha(user, sha);
     if (hit) {

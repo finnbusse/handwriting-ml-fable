@@ -58,7 +58,10 @@ export function formatWhen(value) {
   return `${day}, ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr`;
 }
 
-/** One version in the "Modell" list: "26. Nov. 2026, 01:48 · 143 Zeilen · Notiz · Anna" (the writer only when it is someone else). */
+/**
+ * One version in the "Modell" list: "26. Nov. 2026, 01:48 · 143 Zeilen · Notiz · Anna" (the writer only
+ * when it is someone else).  A research version starts with "Forschung · ": a narrow screen cuts the end.
+ */
 export function versionLabel(v, writerId, names = {}) {
   const d = new Date(v.created || '');
   const parts = [Number.isNaN(d.getTime()) ? v.id
@@ -66,6 +69,7 @@ export function versionLabel(v, writerId, names = {}) {
   if (Number.isFinite(v.lines)) parts.push(v.lines === 1 ? '1 Zeile' : `${v.lines} Zeilen`);
   if (v.note) parts.push(String(v.note));
   if (v.writer && v.writer !== writerId) parts.push(names[v.writer] || v.writer);
+  if (v.research) parts.unshift('Forschung');
   return parts.join(' · ');
 }
 
@@ -172,7 +176,8 @@ export function createGenerateView(deps) {
   function renderInfo() {
     const i = S.info;
     const date = formatWhen((S.version && S.version.created) || (S.trainedOn && S.trainedOn.date));
-    const stand = date ? `Modell vom ${date}` : 'Modell bereit';
+    const kind = S.version && S.version.research ? 'Forschungsmodell' : 'Modell';
+    const stand = date ? `${kind} vom ${date}` : `${kind} bereit`;
     const what = S.switching ? 'Modell' : 'Neues Modell';
     let text = stand, bar = null;
     if (i.kind === 'updating') { text = `${what} wird geladen … ${i.total ? `${mb(i.loaded || 0)} von ${mb(i.total)} MB` : ''}`.trim(); bar = i.total ? (100 * (i.loaded || 0)) / i.total : 0; }
@@ -263,12 +268,20 @@ export function createGenerateView(deps) {
       try {
         S.authUser = hf.userName();
         S.stale = false;
-        if (!ownEngine()) {
+        // "Neuestes" never means a research version.  When it is chosen while one writes, another model on the
+        // device takes over at once (the repo may be out of reach); what the repo gives in place of a research
+        // version is a switch, not a new model.
+        const stray = () => ownEngine() && S.choice === 'newest' && !!(S.version && S.version.research);
+        const back = S.switching && stray();
+        if (!ownEngine() || back) {
           const cached = await ms.usableCache(S.choice);
-          if (cached) await useModel(cached.entry, cached.trainedOn);
-          else if (!hf.userName()) { showCard('signin'); return; }
-          else showCard('checking');
+          if (cached && !(back && cached.version && cached.version.research)) await useModel(cached.entry, cached.trainedOn, back ? { info: 'switched' } : {});
+          else if (!ownEngine()) {
+            if (!hf.userName()) { showCard('signin'); return; }
+            showCard('checking');
+          }
         }
+        const moved = back || stray();
         const had = ownEngine();
         const who = await writers();
         S.writerId = who.id; S.writerNames = who.names;
@@ -293,7 +306,7 @@ export function createGenerateView(deps) {
         if (r.fallback && choice === S.choice) { S.choice = 'newest'; saveChoice(); }
         // r.described: same weights, but the model's description changed (its letter-size table): take it over too
         const other = !ownEngine() || r.described || String(r.entry.manifest.sha256).toLowerCase() !== String(S.sha || '').toLowerCase();
-        const info = r.fallback ? 'gone' : S.switching ? 'switched' : null;
+        const info = r.fallback ? 'gone' : (S.switching || moved) ? 'switched' : null;
         if (other) await useModel(r.entry, r.trainedOn, { updated: had && choice === 'newest', info });
         else {
           S.trainedOn = r.trainedOn || S.trainedOn; S.version = r.version || S.version; S.switching = false;
