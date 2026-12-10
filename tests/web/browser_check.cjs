@@ -131,10 +131,16 @@ async function writes(browser, server, opts) {
       await page.reload();
       await page.waitForFunction(() => window.__hw && window.__hw.generate);
     }
-    if (opts.noStorage) {
-      // site data switched off: the app cannot keep a line and says so instead of starting
+    await page.evaluate(() => window.__hwReady).catch(() => null);
+    if (opts.noStorage || await page.isVisible('#v-nostore').catch(() => false)) {
+      // nothing can be kept here: the app says so instead of starting.  Expected with site data
+      // switched off, and in a private window of Firefox before 115 (no IndexedDB there).
+      const ua = await page.evaluate(() => navigator.userAgent);
+      const fx = /Firefox\/(\d+)/.exec(ua);
+      L.check(`${opts.name}: only a browser known for it has no storage`, !!opts.noStorage || (!!opts.private && !!fx && +fx[1] < 115), ua);
       await page.waitForSelector('#v-nostore:not([hidden])', { timeout: 60000 });
       diag.card = { text: (await page.textContent('#v-nostore h1')).trim() };
+      diag.noStore = true;
       L.check(`${opts.name}: says that nothing can be stored here`, /nichts gespeichert/.test(diag.card.text), JSON.stringify(diag.card));
       L.check(`${opts.name}: nothing else is shown`, await page.evaluate(() => [...document.querySelectorAll('.view')].every((v) => v.hidden || v.id === 'v-nostore')), '');
       throw Object.assign(new Error('done'), { done: true });
@@ -219,7 +225,8 @@ async function writes(browser, server, opts) {
   const real = diag.errors.filter((e) => !/Failed to load resource|ERR_|Cross-Origin Request Blocked|NS_ERROR_CONNECTION_REFUSED/.test(e))
     .filter((e) => !(diag.card && /SyntaxError|^Error$/.test(e.trim())))
     // (and one whose storage is switched off refuses the test's own sign-in and the app's first look)
-    .filter((e) => !(opts.noStorage && /insecure|SecurityError|^Error$/i.test(e.trim())));
+    // (console.error of the reason arrives as "JSHandle@object")
+    .filter((e) => !(diag.noStore && /insecure|SecurityError|^Error$|JSHandle@/i.test(e.trim())));
   L.check(`${opts.name}: no page errors`, real.length === 0, real.join(' | ').slice(0, 600));
   console.log(`DIAG ${JSON.stringify(diag)}`);
   if (app) {
@@ -238,7 +245,7 @@ const VARIANTS = [
   // (nothing can be kept there: the case expects the screen that says so)
   { name: 'no-site-data', prefs: { 'network.cookie.cookieBehavior': 2 }, noStorage: true },
   { name: 'no-wasm', prefs: { 'javascript.options.wasm': false } },
-  { name: 'private-window', prefs: { 'browser.privatebrowsing.autostart': true } },
+  { name: 'private-window', prefs: { 'browser.privatebrowsing.autostart': true }, private: true },
   // (no variant with dom.serviceWorkers.enabled=false: Playwright's Firefox then does not answer
   // for Hugging Face, so the sign-in never arrives and the app rightly asks for it.  A browser
   // without service workers is the private window above.)
@@ -269,9 +276,16 @@ const VARIANTS = [
     if (L.BROWSER === 'firefox' && process.env.HW_FIREFOX_VARIANTS) {
       for (const v of VARIANTS) {
         if (only.length && !only.includes(v.name)) continue;
-        const b = await L.launch({ firefoxUserPrefs: v.prefs });
-        await writes(b, server, { name: v.name, oldBrowser: v.oldBrowser, noStorage: v.noStorage });
-        await b.close().catch(() => {});
+        // A browser that does not come up or never ends must not hold up the rest (Firefox 140
+        // with forced-gpu on a runner without a graphics card ran into the job's limit twice).
+        let b = null;
+        try {
+          await withLimit((async () => {
+            b = await L.launch({ firefoxUserPrefs: v.prefs });
+            await writes(b, server, { name: v.name, oldBrowser: v.oldBrowser, noStorage: v.noStorage, private: v.private });
+          })(), 300000, `${v.name}: the case`);
+        } catch (e) { L.check(`${v.name}: finished in time`, false, String(e && e.message)); }
+        if (b) await withLimit(b.close(), 15000, 'closing the browser').catch(() => {});
       }
     }
   } catch (e) {

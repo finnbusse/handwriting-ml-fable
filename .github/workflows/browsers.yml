@@ -39,7 +39,7 @@ jobs:
           - { os: windows-latest, browser: firefox, playwright: "1.25.0" }
     name: ${{ matrix.browser }} (${{ matrix.os }}, Playwright ${{ matrix.playwright }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
