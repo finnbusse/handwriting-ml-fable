@@ -22,6 +22,40 @@ const MAN = JSON.parse(fs.readFileSync(path.join(FIX, 'model.json'), 'utf8'));
 const REPO = `/${L.FAKE_USER}/handwriting-fable-model/resolve/main/`;
 const TEXT = 'Liebe Grüße aus dem Urlaub, das Wetter ist herrlich.';
 const closers = [];
+const zlib = require('zlib');
+
+/** A screenshot's pixels (PNG, 8 bit, RGB or RGBA, not interlaced): { w, h, ch, data }. */
+function png(buf) {
+  let o = 8, w = 0, h = 0, type = 0;
+  const idat = [];
+  while (o < buf.length) {
+    const len = buf.readUInt32BE(o), name = buf.toString('latin1', o + 4, o + 8), body = buf.subarray(o + 8, o + 8 + len);
+    if (name === 'IHDR') { w = body.readUInt32BE(0); h = body.readUInt32BE(4); type = body[9]; if (body[8] !== 8 || body[12] || (type !== 2 && type !== 6)) throw new Error('png kind'); }
+    else if (name === 'IDAT') idat.push(body);
+    o += 12 + len;
+  }
+  const ch = type === 6 ? 4 : 3, row = w * ch, raw = zlib.inflateSync(Buffer.concat(idat)), data = Buffer.alloc(row * h);
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * (row + 1)], src = y * (row + 1) + 1, dst = y * row;
+    for (let x = 0; x < row; x++) {
+      const a = x >= ch ? data[dst + x - ch] : 0, b = y ? data[dst + x - row] : 0, c = x >= ch && y ? data[dst + x - row - ch] : 0;
+      let v = raw[src + x];
+      if (f === 1) v += a; else if (f === 2) v += b; else if (f === 3) v += (a + b) >> 1;
+      else if (f === 4) { const q = a + b - c, pa = Math.abs(q - a), pb = Math.abs(q - b), pc = Math.abs(q - c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+      data[dst + x] = v & 255;
+    }
+  }
+  return { w, h, ch, data };
+}
+/** Dark pixels of an element as the screen shows it (a screenshot, not a canvas read by script). */
+async function onScreen(page, selector) {
+  const el = page.locator(selector).first();
+  if (!(await el.count()) || !(await el.isVisible())) return { dark: 0, w: 0, h: 0, none: true };
+  const { w, h, ch, data } = png(await el.screenshot());
+  let dark = 0;
+  for (let i = 0; i < data.length; i += ch) if (data[i] + data[i + 1] + data[i + 2] < 330) dark++;
+  return { dark, w, h };
+}
 
 /** The model repo as a mock; model.bin is redirected to another host, as Hugging Face does. */
 async function modelRepo() {
@@ -119,7 +153,7 @@ async function writes(browser, server, opts) {
   const messages = [], failed = [];
   let app = null;
   try {
-    app = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf: await modelRepo(), init: opts.init, dsf: 1, serviceWorkers: opts.serviceWorkers || 'block' });
+    app = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf: await modelRepo(), init: opts.init, dsf: opts.dsf || 1, viewport: opts.viewport, serviceWorkers: opts.serviceWorkers || 'block' });
     const { page } = app;
     page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) messages.push(`${m.type()}: ${m.text().slice(0, 300)}`); });
     page.on('requestfailed', (r) => failed.push(`${r.url().slice(0, 120)} ${r.failure() ? r.failure().errorText : ''}`));
@@ -135,6 +169,7 @@ async function writes(browser, server, opts) {
     diag.steps.push('model ready');
 
     // ---- Zettel ----
+    const blank = await onScreen(page, '#gen-paper');
     await page.fill('#gen-text', TEXT);
     await page.click('#gen-write');
     let s = null;
@@ -142,6 +177,9 @@ async function writes(browser, server, opts) {
     diag.sheet = { ...(s || await sheetState(page)), ink: await withLimit(sheetInk(page), 20000, 'sheet ink').catch((e) => String(e.message)), texts: await texts(page) };
     L.check(`${opts.name}: Zettel writes the text`, diag.sheet.phase === 'idle' && diag.sheet.words > 0, JSON.stringify(diag.sheet));
     L.check(`${opts.name}: Zettel has ink on the sheet`, diag.sheet.ink && diag.sheet.ink.n > 300, JSON.stringify(diag.sheet.ink));
+    const seen = await onScreen(page, '#gen-paper');
+    diag.sheet.screen = { before: blank, after: seen };
+    L.check(`${opts.name}: Zettel shows the ink on the screen`, seen.dark - blank.dark > 200, JSON.stringify(diag.sheet.screen));
 
     // ---- Seite ----
     await page.click('.gen-modes [data-mode="seite"]');
@@ -158,12 +196,18 @@ async function writes(browser, server, opts) {
     diag.pages = { ...(p || await pageState(page)), ink: await withLimit(pageInk(page), 20000, 'page ink').catch((e) => String(e.message)), texts: await texts(page) };
     L.check(`${opts.name}: Seite writes every piece`, diag.pages.phase === 'idle' && diag.pages.total > 0 && diag.pages.done === diag.pages.total && !diag.pages.engaged, JSON.stringify(diag.pages));
     L.check(`${opts.name}: Seite has ink on the page`, Array.isArray(diag.pages.ink) && diag.pages.ink[0] > 300, JSON.stringify(diag.pages.ink));
+    await page.evaluate(() => { const s = document.getElementById('pg-stage'); if (s) s.scrollTop = 0; });
+    await page.waitForTimeout(400);
+    diag.pages.screen = await onScreen(page, '#pg-pages .pg-page');
+    L.check(`${opts.name}: Seite shows the ink on the screen`, diag.pages.screen.dark > 200, JSON.stringify(diag.pages.screen));
     // the PDF of what is written
     const pdf = await withLimit((async () => { const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#pg-pdf')]); return fs.statSync(await dl.path()).size; })(), 30000, 'PDF').catch((e) => String(e.message));
     diag.pdfBytes = pdf;
     L.check(`${opts.name}: the PDF is saved`, typeof pdf === 'number' && pdf > 2000, String(pdf));
   } catch (e) {
     diag.exception = String(e && e.stack ? e.stack : e).slice(0, 600);
+    diag.seen = app ? await app.page.evaluate(() => [...document.querySelectorAll('main section:not([hidden]) h1, main section:not([hidden]) h2, main section:not([hidden]) .card:not([hidden]), [role="alert"]:not([hidden])')]
+      .map((e) => e.textContent.trim().replace(/\s+/g, ' ').slice(0, 140)).filter(Boolean).slice(0, 8)).catch((x) => String(x.message).slice(0, 100)) : null;
     L.check(`${opts.name}: ran without exception`, false, diag.exception);
   }
   diag.errors = app ? app.errors.slice(0, 20) : [];
@@ -187,6 +231,11 @@ const VARIANTS = [
   { name: 'no-offscreen-canvas', prefs: { 'gfx.offscreencanvas.enabled': false } },
   { name: 'no-site-data', prefs: { 'network.cookie.cookieBehavior': 2 } },
   { name: 'no-wasm', prefs: { 'javascript.options.wasm': false } },
+  { name: 'private-window', prefs: { 'browser.privatebrowsing.autostart': true } },
+  { name: 'no-service-workers', prefs: { 'dom.serviceWorkers.enabled': false } },
+  { name: 'fingerprint-protection', prefs: { 'privacy.fingerprintingProtection': true, 'browser.contentblocking.category': 'strict' } },
+  // a graphics card's way of drawing, forced (the runners have none and draw in software otherwise)
+  { name: 'forced-gpu', prefs: { 'gfx.webrender.software': false, 'layers.acceleration.force-enabled': true, 'gfx.canvas.accelerated': true, 'gfx.canvas.accelerated.force-enabled': true, 'webgl.force-enabled': true } },
 ];
 
 (async () => {
@@ -195,6 +244,10 @@ const VARIANTS = [
   const cases = [
     { name: 'plain' },
     { name: 'no-pen', pen: false },
+    // a desktop screen: Windows scales it by 100, 125 or 150 %
+    { name: 'desktop-100', viewport: { width: 1920, height: 950 } },
+    { name: 'desktop-125', viewport: { width: 1536, height: 730 }, dsf: 1.25 },
+    { name: 'desktop-150', viewport: { width: 1280, height: 620 }, dsf: 1.5 },
     { name: 'fast-kernel', init: "if (!localStorage.getItem('hw.kernel')) localStorage.setItem('hw.kernel', 'wasm');" },
     // (WebKit's driver does not answer for Hugging Face once a service worker controls the page)
     ...(L.BROWSER === 'webkit' ? [] : [{ name: 'service-worker', serviceWorkers: 'allow' }]),
