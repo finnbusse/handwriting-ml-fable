@@ -488,10 +488,39 @@
         </div>
       </section>
 
+      <section class="group" aria-labelledby="g-paint">
+        <h2 id="g-paint">Zeichnen</h2>
+        <div class="choices" id="pt-list" role="radiogroup" aria-label="Zeichnen">
+          <button class="choice" type="button" role="radio" aria-checked="true" data-paint="auto"><span>Automatisch</span></button>
+          <button class="choice" type="button" role="radio" aria-checked="false" data-paint="direct"><span>Direkt</span></button>
+        </div>
+        <p class="muted kn-note">Direkt hilft, wenn das Blatt leer bleibt oder flackert.</p>
+        <div aria-live="polite">
+          <div class="row kn-speed" id="pt-why" hidden>
+            <p class="muted" id="pt-note"></p>
+            <div class="row-actions"><button class="btn" id="pt-retry" type="button" hidden>Nochmal versuchen</button></div>
+          </div>
+          <div class="row kn-speed" id="pt-reload" hidden>
+            <p class="muted">Gilt, sobald die Seite neu geladen ist.</p>
+            <div class="row-actions"><button class="btn" id="pt-reload-btn" type="button">Neu laden</button></div>
+          </div>
+        </div>
+      </section>
+
       <section class="group" aria-labelledby="g-diag">
         <h2 id="g-diag">Technische Werte</h2>
         <p class="muted">Falls etwas nicht stimmt, lies diese Werte bitte vor.</p>
         <dl class="kv diag" id="diag"></dl>
+      </section>
+
+      <section class="group" aria-labelledby="g-report">
+        <h2 id="g-report">Diagnose</h2>
+        <div class="row">
+          <p class="muted">Wenn das Schreiben nicht klappt: kopiere diese Angaben und gib sie weiter. Dazu kommen Version, Browser, Fenstergröße und Grafikkarte. Sie enthalten keinen Text, keine Schrift und keinen Namen.</p>
+          <div class="row-actions"><button class="btn" id="dg-copy" type="button">Kopieren</button></div>
+        </div>
+        <label class="field kn-speed" id="dg-field" hidden><span>Die Angaben sind markiert. Kopiere sie mit Strg+C oder über das Menü.</span><textarea id="dg-text" rows="8" readonly></textarea></label>
+        <dl class="kv diag" id="dg-list"></dl>
       </section>
     </div>
   </section>

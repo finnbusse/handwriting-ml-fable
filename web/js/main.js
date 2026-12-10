@@ -15,9 +15,12 @@ import { createGitHubSettings } from './training/github-settings.js';
 import { normalize as normalizeDisplay } from './capture/ink.js';
 import { createLookControls } from './capture/look.js';
 import { createLibraryView } from './library.js';
+import * as diag from './diag.js';
+import { paintChoice, setPaintChoice, paintLostBefore } from './generate/paint-worker.js';
 
 const CFG = self.HW_CONFIG;
 const $ = (id) => document.getElementById(id);
+diag.install();
 
 const app = {
   prompts: { set: '', prompts: [], fallback: true },
@@ -36,6 +39,7 @@ const app = {
   uaData: null,
   persisted: null,
   swState: 'nicht aktiv',
+  idb: 'wird geprüft',             // IndexedDB usable (store.check at the start), for Diagnose
   capture: null,
   generate: null,
   route: null,
@@ -451,11 +455,143 @@ function wireKernel() {
   });
 }
 
+// "Zeichnen": the paint worker (Automatisch) or always the main thread (Direkt).  Direkt
+// takes effect at once (the same way as a worker that fails); Automatisch at the next load.
+let paintAsked = null;          // the choice made in this visit, when it waits for a reload
+function renderPaint() {
+  const choice = paintChoice();
+  for (const b of $('pt-list').querySelectorAll('[data-paint]')) {
+    const on = b.dataset.paint === choice;
+    b.setAttribute('aria-checked', String(on));
+    const ic = b.querySelector('.ic');
+    if (on && !ic) b.insertAdjacentHTML('beforeend', '<svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>');
+    if (!on && ic) ic.remove();
+  }
+  // Why it draws directly though "Automatisch" is chosen, in plain words (the technical reason
+  // is in Diagnose); a fallback remembered on this device can be tried again.
+  const st = app.generate.painter.status;
+  const lost = choice === 'auto' && paintLostBefore() && paintAsked !== 'auto';
+  $('pt-note').textContent = lost ? 'Auf diesem Gerät zeichnet die App direkt, weil die Bilder aus dem Hintergrund nicht ankamen.'
+    : choice !== 'auto' || st.mode !== 'direct' || paintAsked === 'auto' ? ''
+      : st.why === 'kein OffscreenCanvas' ? 'Dieser Browser kann nicht im Hintergrund zeichnen. Die App zeichnet direkt.'
+        : 'Die App zeichnet gerade direkt, weil das Zeichnen im Hintergrund nicht geklappt hat.';
+  $('pt-why').hidden = !$('pt-note').textContent;
+  $('pt-retry').hidden = !lost;
+  $('pt-reload').hidden = !(paintAsked === 'auto' && st.mode !== 'worker');
+}
+
+function wirePaint() {
+  $('pt-list').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-paint]');
+    if (!b) return;
+    const kind = b.dataset.paint;
+    setPaintChoice(kind);
+    paintAsked = kind;
+    if (kind === 'direct') app.generate.painter.direct('in den Einstellungen gewählt');
+    renderPaint();
+  });
+  // (setPaintChoice('auto') also forgets the fallback remembered on this device)
+  $('pt-retry').addEventListener('click', () => { setPaintChoice('auto'); paintAsked = 'auto'; renderPaint(); });
+  $('pt-reload-btn').addEventListener('click', () => location.reload());
+}
+
+// "Diagnose": plain facts and the last notes (diag.js), to copy and hand on.  Never the token,
+// a name, a typed text or handwriting: names are blanked (diag.hide), the rest is not read.
+function diagnosis() {
+  diag.hide(hf.userName());
+  for (const w of app.writers) { diag.hide(w.name); diag.hide(w.id); }
+  if (app.writer) diag.hide(app.writer.name);
+  const d = diag.decisions();
+  const said = (k, none) => (d[k] ? `${d[k].value}${d[k].why ? ` (${d[k].why})` : ''}` : none);
+  const p = app.generate ? app.generate.painter.status : { mode: 'probing', why: '' };
+  const stored = (() => { try { localStorage.setItem('hw.probe', '1'); localStorage.removeItem('hw.probe'); return true; } catch (_) { return false; } })();
+  const rows = [
+    ['App', `Handschrift ${CFG.version}`],
+    ['Browser', navigator.userAgent],
+    ['Fenster', `${innerWidth} × ${innerHeight}, Skalierung ${String(devicePixelRatio).replace('.', ',')}`],
+    ['Zeichnen', p.mode === 'worker' ? 'im Hintergrund' : p.mode === 'probing' ? 'wird geprüft' : `direkt${p.why ? ` (${p.why})` : ''}`],
+    ['Layout', said('layout', 'noch nicht gebraucht')],
+    ['Modell', said('engine', 'noch nicht gestartet')],
+    ['Rechenkern', `${kernelChoiceNow() === 'wasm' ? 'Schnell' : 'Bisher'} gewählt${d.pool ? `, ${d.pool.value}` : ''}`],
+    ['Speicher', `IndexedDB ${app.idb}, localStorage ${stored ? 'ja' : 'nein'}`],
+    ['Offline-Kopie', navigator.serviceWorker && navigator.serviceWorker.controller ? 'aktiv' : app.swState],
+  ];
+  const time = (at) => new Date(at).toLocaleTimeString('de-DE');
+  const notes = diag.notes().map((n) => [time(n.at), diag.scrub(`${n.kind}: ${n.text}`)]);
+  return { rows: rows.map(([k, v]) => [k, diag.scrub(v)]), notes };
+}
+// Shown in Einstellungen: what "Technische Werte" above does not show already (the copied
+// text has every row).
+const DIAG_SHOWN = new Set(['Zeichnen', 'Layout', 'Modell', 'Speicher']);
+// Only in the copied text: where the page runs, what draws it, and how large the sheets are (a
+// drawing that never shows is often a matter of the graphics card or of a surface too large
+// for it).  The graphics card is asked once, when the text is first made.
+let graphicsSaid = null;
+function graphics() {
+  if (graphicsSaid) return graphicsSaid;
+  try {
+    const gl = document.createElement('canvas').getContext('webgl');
+    if (!gl) return (graphicsSaid = 'kein WebGL');
+    let name = String(gl.getParameter(gl.RENDERER) || '');
+    if (!name || /^(WebKit WebGL|Mozilla)$/.test(name)) {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      if (ext) name = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || name);
+    }
+    graphicsSaid = `${name || 'unbekannt'}, größte Fläche ${gl.getParameter(gl.MAX_TEXTURE_SIZE)} px`;
+    const lose = gl.getExtension('WEBGL_lose_context');
+    if (lose) lose.loseContext();
+  } catch (e) { graphicsSaid = `nicht lesbar (${e && e.name})`; }
+  return graphicsSaid;
+}
+function sheets() {
+  const all = [...document.querySelectorAll('#gen-paper canvas, #pg-pages canvas')].filter((c) => c.width && c.height);
+  if (!all.length) return 'keine';
+  const big = all.reduce((a, c) => (c.width * c.height > a.width * a.height ? c : a));
+  return `${all.length}, größte ${big.width} × ${big.height} px`;
+}
+const diagnosisText = () => {
+  const { rows, notes } = diagnosis();
+  const more = [['Seite', app.framed ? 'eingebettet in eine andere Seite' : 'direkt geöffnet'], ['Grafik', graphics()], ['Blätter', sheets()]]
+    .map(([k, v]) => [k, diag.scrub(v)]);
+  return [...rows, ...more].map(([k, v]) => `${k}: ${v}`).concat(notes.length ? 'Meldungen:' : 'Meldungen: keine', notes.map(([t, v]) => `  ${t} ${v}`)).join('\n');
+};
+
+function renderDiagnosis() {
+  const { rows, notes } = diagnosis();
+  const dl = $('dg-list');
+  dl.innerHTML = '';
+  for (const [k, v] of [...rows.filter(([k]) => DIAG_SHOWN.has(k)), ['Meldungen', notes.length ? '' : 'keine'], ...notes]) {
+    const dt = document.createElement('dt'); dt.textContent = k;
+    const dd = document.createElement('dd'); dd.textContent = v;
+    dl.append(dt, dd);
+  }
+}
+
+function wireDiagnosis() {
+  $('dg-copy').addEventListener('click', async () => {
+    renderDiagnosis();
+    const text = diagnosisText();
+    try { await navigator.clipboard.writeText(text); $('dg-field').hidden = true; toast('Kopiert.'); return; } catch (_) { /* below */ }
+    // No clipboard here (not allowed, or no secure context): the text in a field, marked, and
+    // the older way to copy it tried; what it could not do, the person does with the marking.
+    const t = $('dg-text');
+    t.value = text;
+    $('dg-field').hidden = false;
+    t.focus(); t.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch (_) { copied = false; }
+    if (copied) $('dg-field').hidden = true;
+    toast(copied ? 'Kopiert.' : 'Die Angaben sind markiert. Kopiere sie mit Strg+C.');
+  });
+}
+
 function renderSettings() {
   renderWriters();
   renderLook();
   renderAccount();
   renderKernel();
+  renderPaint();
+  renderDiagnosis();
   $('allow-finger').checked = !!app.settings.allowFinger;
   updateWaiting();
   renderDiagnostics();
@@ -587,7 +723,7 @@ async function boot() {
     $('framed-note').hidden = false;
   }
 
-  try { await store.check(); } catch (e) { console.error(e); showNoStorage(); return; }
+  try { await store.check(); app.idb = 'ja'; } catch (e) { console.error(e); app.idb = `nein (${e && e.name})`; showNoStorage(); return; }
 
   try {
     const name = await hf.oauthHandleRedirect();
@@ -690,6 +826,8 @@ async function boot() {
 
   wireWriters();
   wireKernel();
+  wirePaint();
+  wireDiagnosis();
   app.look = createLookControls($('look-settings'), { get: () => displayOf(app.writer), set: saveDisplay });
   const startGo = async () => {
     const w = await useWriter($('start-writer').value);
@@ -743,5 +881,5 @@ async function boot() {
   outbox.startup();      // upload what waits, missing previews, and one listing: check + progress
 }
 
-window.__hw = { app, store, hf, outbox, get library() { return app.library; }, saveDisplay, safetyTexts, updateStatus: updateWaiting, get capture() { return app.capture; }, get generate() { return app.generate; }, get training() { return app.training; } };
+window.__hw = { app, store, hf, outbox, diag: diagnosisText, get library() { return app.library; }, saveDisplay, safetyTexts, updateStatus: updateWaiting, get capture() { return app.capture; }, get generate() { return app.generate; }, get training() { return app.training; } };
 window.__hwReady = boot().then(() => true, (e) => { console.error(e); return false; });

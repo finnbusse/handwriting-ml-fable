@@ -367,7 +367,7 @@ input[role="switch"]:checked::after { transform: translateX(24px); }
 .choice .ic { color: var(--accent); }
 .wr-actions { margin-top: 14px; }
 .choice:disabled { cursor: default; color: var(--muted); }
-#kn-list { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+#kn-list, #pt-list { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 .kn-note { margin-top: 10px; }
 .kn-speed { margin-top: 16px; }
 .kn-speed > p { font-variant-numeric: tabular-nums; }
@@ -384,10 +384,11 @@ input[role="switch"]:checked::after { transform: translateX(24px); }
 .dlg .actions { margin-top: 20px; }
 .field { display: grid; gap: 6px; }
 .field span { font-size: 15px; color: var(--muted); }
-.field input {
+.field input, .field textarea {
   font: inherit; min-height: var(--tap); padding: 0 14px; border-radius: 12px;
   border: 1px solid var(--line); background: var(--desk); color: var(--ink);
 }
+.field textarea { padding: 10px 14px; font-size: 14px; resize: vertical; }
 .err { color: var(--ink) !important; margin: 12px 0 0 !important; padding: 10px 14px; border-radius: 10px; background: var(--accent-soft); }
 
 /* ---------- toast ---------- */
