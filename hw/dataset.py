@@ -46,18 +46,24 @@ MAX_HEIGHT_LINE = 12.0        # a line adds baseline drift and tall brackets
 PREP_VERSION = 8         # bump when the preparation changes (invalidates the cache)
 
 
-def measure(raw: list[Ink], line_size: str = "session") -> tuple[list[Ink], dict]:
+def measure(raw: list[Ink], line_size: str = "session", fit: set | None = None) -> tuple[list[Ink], dict]:
     """Clean every recording, find its baseline and x-height and bring it into
     xh units (baseline y=0, x-height 1, left edge x=0).  Not yet resampled.
 
     `line_size` decides the x-height of a line of a session that is large
     enough: "session" gives every line the session median; "blend" keeps part
-    of the line's own deviation (LINE_SIZE_POWER, clamped to LINE_SIZE_CLAMP)."""
+    of the line's own deviation (LINE_SIZE_POWER, clamped to LINE_SIZE_CLAMP).
+
+    `fit` (a set of recording ids) restricts what the writer-wide numbers are
+    measured on -- the ratio of tall letters and the session and source
+    medians of the letter size -- to those recordings; they are then applied
+    to every recording (see calibrate: a few-shot run)."""
     # prep.clean hands back the caller's point array when there is nothing to
     # drop and the steps below change it in place; the copy keeps a second call
     # on the same recordings from starting with altered ink (step_xh 0.1571
     # instead of 0.1556)
     inks = [c for c in (prep.clean(i.copy()) for i in raw) if c is not None]
+    used = lambda ink: fit is None or ink.id in fit
 
     # 1. baselines and letter heights
     geo = {}
@@ -69,6 +75,8 @@ def measure(raw: list[Ink], line_size: str = "session") -> tuple[list[Ink], dict
     #    for inks without small letters such as digit strings
     ratios = []
     for ink in inks:
+        if not used(ink):
+            continue
         a, b, h = geo[ink.id]
         small, tall = prep.text_classes(ink.text)
         if not (small and tall) or len(h) < 4:
@@ -95,7 +103,7 @@ def measure(raw: list[Ink], line_size: str = "session") -> tuple[list[Ink], dict
     ok = lambda v: bool(np.isfinite(v) and v > 0)
     by_session, by_source = collections.defaultdict(list), collections.defaultdict(list)
     for ink in inks:
-        if ok(sizes[ink.id]):
+        if ok(sizes[ink.id]) and used(ink):
             by_source[(ink.source, ink.kind)].append(sizes[ink.id])
             if ink.kind == "line":
                 by_session[(ink.source, ink.meta.get("session") or "")].append(sizes[ink.id])
@@ -159,29 +167,36 @@ def has_final_period(ink: Ink) -> bool:
     return any(x > rest_right - 1.5 for x in dots)     # a final letter's tail may reach past the dot
 
 
-def resample_all(norm: list[Ink], step_xh: float, hint: dict | None = None) -> tuple[list[Ink], dict]:
+def resample_all(norm: list[Ink], step_xh: float, hint: dict | None = None,
+                 fit: set | None = None) -> tuple[list[Ink], dict]:
     """Resample every source in time so that its median pen-down step is
     `step_xh` x-heights.  Sources differ in sampling rate, so each gets its own
-    time step (found by a short secant search)."""
+    time step (found by a short secant search).  With `fit` (recording ids)
+    the step of a source is found on those of its recordings only and applied
+    to all of them."""
     by_src = collections.defaultdict(list)
     for ink in norm:
         by_src[ink.source].append(ink)
     used, final = {}, []
     for src, group in by_src.items():
         timed = "t" in group[0].meta
+        ref = group if fit is None else [i for i in group if i.id in fit]
+        if not ref:
+            raise ValueError(f"no recording of {src} to calibrate on")
         if hint and src in hint:
             step = hint[src]["step"] * step_xh / hint[src]["median_step_xh"]
         else:
             if timed:
-                dts = np.concatenate([np.diff(i.meta["t"])[i.points[:-1, 2] < 0.5] for i in group])
+                dts = np.concatenate([np.diff(i.meta["t"])[i.points[:-1, 2] < 0.5] for i in ref])
                 dt0 = float(np.median(dts[dts > 0])) if (dts > 0).any() else 1.0
             else:
                 dt0 = 1.0
-            d0 = float(np.median(np.concatenate([prep.pen_down_steps(i.points) for i in group])))
+            d0 = float(np.median(np.concatenate([prep.pen_down_steps(i.points) for i in ref])))
             step = dt0 * step_xh / max(d0, 1e-9)
         for _ in range(4):
             res = [prep.resample_time(i, step) for i in group]
-            d = float(np.median(np.concatenate([prep.pen_down_steps(i.points) for i in res])))
+            res_ref = res if fit is None else [r for r, i in zip(res, group) if i.id in fit]
+            d = float(np.median(np.concatenate([prep.pen_down_steps(i.points) for i in res_ref])))
             if abs(d / step_xh - 1.0) < 0.02:
                 break
             step *= step_xh / d
@@ -222,7 +237,7 @@ def points_per_char(inks: list[Ink], calibration: str = "letters") -> float:
 
 
 def calibrate(raw: list[Ink], base_stats: dict, verbose: bool = True, calibration: str = "letters",
-              line_size: str = "session") -> tuple[list[Ink], dict]:
+              line_size: str = "session", fit: set | None = None) -> tuple[list[Ink], dict]:
     """Prepare the recordings so that they look to the network like its
     pretraining data in the two respects its attention mechanism depends on:
 
@@ -241,17 +256,25 @@ def calibrate(raw: list[Ink], base_stats: dict, verbose: bool = True, calibratio
     points per character including spaces (step_xh 0.156, xh_model 93);
     "chars" counts like the base statistics (step_xh 0.133, xh_model 110; the
     base's own x-height is 130).  `line_size`: see measure().
+
+    `fit` (a set of recording ids; a few-shot run, hw/train.py --limit-lines)
+    makes every number above -- and the letter sizes of measure() -- come from
+    those recordings alone; the others (the held-out lines) are prepared with
+    them as they are, like recordings that arrive after the model was made.
+    The per-recording steps (cleaning, baseline, own x-height, the sanity
+    filter) look at nothing but the recording itself either way.
     """
-    norm, report = measure(raw, line_size)
+    norm, report = measure(raw, line_size, fit)
     target_ppc = base_stats["points_per_char"]
     step, hint = base_stats["step_median_xh"], None
     for _ in range(5):
-        inks, hint = resample_all(norm, step, hint)
+        inks, hint = resample_all(norm, step, hint, fit)
         # Real lines are the reference whenever there are enough of them, so that
         # every recipe (with or without the single words) sees the same lines.
-        ref = [i for i in inks if i.kind == "line"]
+        pool = inks if fit is None else [i for i in inks if i.id in fit]
+        ref = [i for i in pool if i.kind == "line"]
         if len(ref) < 50:
-            ref = [i for i in inks if i.kind == "word" and not i.text.isdigit()] or ref
+            ref = [i for i in pool if i.kind == "word" and not i.text.isdigit()] or ref
         ppc = points_per_char(ref, calibration)
         if abs(ppc / target_ppc - 1.0) < 0.02:
             break
@@ -262,15 +285,17 @@ def calibrate(raw: list[Ink], base_stats: dict, verbose: bool = True, calibratio
     report.update(calibration=calibration, line_size=line_size, resampling=hint, points_per_char=ppc,
                   step_xh=step, xh_model=base_step_model / step,
                   counts=dict(collections.Counter(i.source for i in inks)))
+    if fit is not None:
+        report["fit_recordings"] = len(fit)
     if verbose:
         print(json.dumps({k: v for k, v in report.items() if k != "resampling"}, indent=1))
     return inks, report
 
 
 def calibrate_cached(raw: list[Ink], base_stats: dict, cache_dir: str, calibration: str = "letters",
-                     line_size: str = "session") -> tuple[list[Ink], dict]:
+                     line_size: str = "session", fit: set | None = None) -> tuple[list[Ink], dict]:
     """calibrate() with a disk cache keyed by the recordings, the base
-    statistics and the two modes."""
+    statistics, the two modes and the recordings it is fitted on."""
     import hashlib
     import os
     import pickle
@@ -278,6 +303,8 @@ def calibrate_cached(raw: list[Ink], base_stats: dict, cache_dir: str, calibrati
     key = [PREP_VERSION, base_stats]
     if (calibration, line_size) != ("letters", "session"):    # the default keeps the key of existing caches
         key.append([calibration, line_size])
+    if fit is not None:                                        # a few-shot calibration never serves another
+        key.append(["fit", sorted(fit)])
     h = hashlib.sha256(json.dumps(key, sort_keys=True).encode())
     for ink in sorted(raw, key=lambda i: i.id):
         h.update(f"{ink.id}:{len(ink)}:{ink.text}".encode())
@@ -285,7 +312,8 @@ def calibrate_cached(raw: list[Ink], base_stats: dict, cache_dir: str, calibrati
     if os.path.exists(path):
         with open(path, "rb") as f:
             return pickle.load(f)
-    result = calibrate(raw, base_stats, verbose=False, calibration=calibration, line_size=line_size)
+    kw = {} if fit is None else {"fit": fit}                   # the call without a fit stays as it was
+    result = calibrate(raw, base_stats, verbose=False, calibration=calibration, line_size=line_size, **kw)
     os.makedirs(cache_dir, exist_ok=True)
     with open(path, "wb") as f:
         pickle.dump(result, f)
@@ -425,6 +453,42 @@ def split(inks: list[Ink], val_fraction: float = 0.08, val_lines: int | None = N
         else:
             train.append(ink)
     return train, val
+
+
+def few_shot_lines(inks: list[Ink], n: int | None, order: str = "first", seed: int = 0,
+                   train_all: bool = False, ids: list[str] | None = None) -> tuple[list[str], set]:
+    """Imitate a writer who has written only `n` lines: (ids of the n training
+    lines, ids of everything held out).
+
+    The held-out side is exactly split()'s on the full set, so runs with any
+    `n` are scored on the same lines as a run without the limit, and the n
+    lines come from the training side only.  "first" takes the n earliest by
+    the recording's created_at (what a new writer of the capture app has
+    after n lines), "random" a random choice seeded by `seed`.  With `ids`
+    exactly those lines are taken, in the order given (which sentences a
+    writer should write is then the caller's choice); every one of them has
+    to be a line of the training side."""
+    train, val = split(inks, train_all=train_all)
+    lines = [i for i in train if i.kind == "line"]
+    if ids is not None:
+        chosen = list(dict.fromkeys(ids))
+        known, held = {i.id for i in lines}, {i.id for i in val}
+        wrong = [i for i in chosen if i not in known]
+        if not chosen or wrong:
+            raise ValueError("the chosen lines must be lines of the training side; "
+                             + (f"held out: {[i for i in wrong if i in held]}, "
+                                f"not among the lines: {[i for i in wrong if i not in held]}" if wrong
+                                else "none were given"))
+        return chosen, {i.id for i in val}
+    if n is None or n < 1 or n > len(lines):
+        raise ValueError(f"--limit-lines {n}: the training side has {len(lines)} lines")
+    if order == "first":
+        chosen = sorted(lines, key=lambda i: (str(i.meta.get("created_at") or ""), i.id))[:n]
+    elif order == "random":
+        chosen = [lines[k] for k in np.random.default_rng(seed).permutation(len(lines))[:n]]
+    else:
+        raise ValueError(f"unknown order {order!r}")
+    return [i.id for i in chosen], {i.id for i in val}
 
 
 # ------------------------------------------------------------------ composition

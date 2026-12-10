@@ -1135,7 +1135,8 @@ modes).
 | `sources.py` | loaders for every recording format, raw pixel coordinates |
 | `prep.py` | baseline, x-height, time resampling |
 | `dataset.py` | exclusions, calibration against the base model, composing lines |
-| `train.py` | fine-tuning |
+| `train.py` | fine-tuning (full, or an adapter; few-shot) |
+| `lora.py` | adapters: LoRA and bias-only, merge, save/load (3.1) |
 | `sampling.py` | text → ink |
 | `export.py` | checkpoint → browser files |
 
@@ -1143,6 +1144,130 @@ Units: recordings are converted to **xh units** (1.0 = the writer's x-height,
 baseline at y = 0, y down). The network works in the units of its pretraining
 data; `xh_model` (model units per x-height) in `meta.json` / `model.json`
 connects the two.
+
+### 3.1 Adapters and few-shot training (`lora.py`, `train.py`)
+
+Research tool: can a small per-writer adapter on a frozen base replace full
+fine-tuning, and with how few lines? The recipe (data, schedule, running
+average, last epoch kept, measurements) is the same as for full fine-tuning;
+only what is trained changes.
+
+| `--adapter` | What is trained | The rest |
+|---|---|---|
+| `none` (default) | every weight, as before (bit for bit the same run) | – |
+| `lora` | per targeted matrix W: W0 + scale · low-rank product, plus the extras | frozen, bitwise unchanged |
+| `bias` | the extras only (control) | frozen, bitwise unchanged |
+
+- `--lora-rank R` (8), `--lora-targets` any of `lstm` (the three `W_xh`),
+  `window` (alpha, beta, k), `head` (pi, mu, sd, ro, eos); default all three.
+  The rank is capped at the smaller side of a matrix (eos: 1, window: 10);
+  where the two factors then hold at least as many numbers as the matrix
+  (eos at any rank, window from rank 10, pi/ro from 20, mu/sd from 39, the
+  W_xh from 380/575) the run prints a note
+  and `meta.json` → `adapter.no_saving` names them. The factor on the input
+  side starts random (seeded by `--seed`), the other at zero: training starts
+  exactly at the base.
+- The scale: `--lora-scaling sqrt` (default) = `--lora-alpha` / sqrt(r),
+  `rank` = alpha / r, with r the matrix's own (capped) rank; alpha defaults to
+  8. With Adam the merged update after a few steps grows like sqrt(r) at
+  alpha / r with alpha = r and shrinks like 1 / sqrt(r) at a fixed alpha;
+  alpha / sqrt(r) keeps it the same for every rank (measured on lstm2 after 3
+  steps at lr 2e-4: 0.109 / 0.110 / 0.110 / 0.115 at r 2 / 8 / 32 / 128), so a
+  rank sweep changes the capacity only. The step size still depends on alpha
+  and `--lr`: the default lr 2e-4 is tuned for full fine-tuning, and at it
+  LoRA moves its low-rank part an order of magnitude less than full
+  fine-tuning moves the weights; sweep the lr per arm. The scale of every
+  matrix is stored in the adapter header and `meta.json` → `adapter.scales`.
+- Options that do not apply are checked before the data is prepared:
+  `--adapter bias` with an empty `--adapter-extra` and `--lora-rank` below 1
+  stop the run; `--lora-*` options given with `--adapter bias` are reported
+  as without effect.
+- `--adapter-extra` any of `bias` (every 1-D parameter: LSTM biases and
+  peepholes, Linear biases) and `newchars` (the rows of the three `W_xh` that
+  read the characters after the pretrained alphabet, as a full-rank row delta;
+  `--new-char-boost` acts on these rows); default both, the option alone for
+  none.
+- The adapter holds differences only (factors, row deltas, bias deltas), and
+  the running average is kept over them, so what is judged and saved is
+  exactly base + adapter. For LoRA that is scale · avg(A) · avg(B), which
+  stays of rank r, not the average of the products used in training (full
+  fine-tuning saves the average of its weights); the two differ by how A and
+  B moved together within the averaging horizon. The network runs on the
+  merged weights, built once per step (`torch.func.functional_call`); a LoRA
+  step costs about as much as a full one.
+- `--new-char-boost` multiplies the step of the `newchars` row deltas only;
+  under LoRA on `lstm` those rows also move through the low-rank part, which
+  is not boosted. Without the `newchars` extra it has no effect (a note says
+  so).
+- `--clip` acts on the gradient norm of what is trained. An adapter's
+  gradient is far smaller than the whole network's (adapters about 1-2, full
+  fine-tuning about 3-7 at the start), so the same `--clip 5` clips most full
+  steps and practically no adapter step. `history.json` logs per epoch the
+  median norm before clipping (`grad_norm`) and the share of clipped steps
+  (`clipped`).
+- Output: `best/` and `last/` as always, `model.pt` with the **merged**
+  weights (everything that reads a model directory works unchanged), plus
+  `adapter.pt` (`{"header", "tensors"}`, loads with `weights_only=True`).
+  `meta.json` → `adapter`: kind, rank, alpha, scaling, scales, targets,
+  extras, parameter count, bytes as float32/float16, and the base it sits on
+  (its directory as given, sha256 of the starting `model.pt`, its charset). `last/raw.pt` holds the adapter's raw (not
+  averaged) values. `lora.merge_files(base_dir, adapter.pt)` rebuilds
+  `model.pt` bit for bit. `--init <checkpoint>` puts the adapter on that
+  checkpoint; `--resume-from` refuses adapter runs.
+- Size with all targets and both extras: rank 2/4/8/16/32 → 103/130/183/281/444 k
+  parameters (404/507/714/1099/1736 kB as float32); without `newchars`
+  (67 k of them) 36/63/116/214/377 k; `bias` alone 8.6 k (33 kB). The full
+  model is 3.83 M (15 MB).
+
+**Few-shot** (`--limit-lines N [--limit-order first|random]`, needs
+`--lines-only --no-legacy`): imitates a writer who has written N lines in the
+capture app.
+
+- The held-out lines are those of the same run without the limit
+  (`dataset.split` on the full set), so every N is scored on the same lines;
+  the N lines come from the training side only: `first` = the N earliest by
+  `created_at`, `random` = seeded by `--seed`.
+- `--limit-ids FILE` instead of `--limit-lines` trains on exactly the lines
+  the file lists (one id per line, `#` starts a comment), for the question
+  which sentences a new writer should write; `data/selections/` holds such
+  lists (first / random / best character coverage / no umlauts, for N = 20,
+  50, 100). A listed line that is held out or unknown stops the run.
+- Everything measured on the writer comes from the N lines alone and is then
+  applied to the held-out lines: tall-letter ratio, session and source letter
+  sizes, the resampling step, points per character (hence `step_xh`,
+  `xh_model`), the word gaps; the words for composed lines are cut from the N
+  lines. The prepared set is cached under a key that includes the N ids.
+- Not from the N lines alone: *which* lines are held out (the split looks at
+  the full set's texts) and which lines are candidates at all (exclusion
+  lists, the full preparation's sanity filter). Validation scores of
+  different N are on the same lines, but each run prepares them with its own
+  calibration.
+- With few lines the epoch changes character: real pieces are capped at 6
+  draws per piece (`Corpus.epoch`), so at N = 20 about 180 of 960 items are
+  real (19 %) and the rest are lines composed of about 100 words, at N = 50
+  47 %, from N = 100 the full 70 %; the number of steps stays the same.
+  `history.json` → `real_items` logs the real items of every epoch.
+- If the preparation fitted on the N lines drops a held-out line (on the
+  current data: N = 5 or 6), the run stops: every N must be scored on the
+  same lines.
+- Held-out NLL compares methods at one N only: across N (and against the
+  run without the limit) the held-out ink is prepared with each run's own
+  `xh_model` and resampling, which alone shifts the per-point NLL by up to
+  about 0.07 nats. Compare across N with `scripts/evaluate.py` and the reader.
+- `meta.json` → `few_shot`: limit, order, the ids of the lines trained on,
+  the number held out.
+
+Every run (with or without adapter or limit) also writes into `meta.json`
+`args` (every option), `data_snapshot` (number and sha256 of the sorted ids
+of the recordings after the exclusions: runs compare only when these agree,
+since new recordings move the held-out 8 % and with it the first N) and
+`held_out_line_ids`. `scripts/evaluate.py` compares generated with real lines
+on the held-out lines of its own lines-only split; when the model records
+`held_out_line_ids` only lines held out in both count (`--no-legacy` runs:
+16 of 18), and `metrics.json` → `real_lines_left_out` says how many were
+left out. `scripts/experiment.py` hands `--no-fetch`, `--cache`, `--base`
+and `--writer` given to `hw.train` on to the evaluation, and `--root` sets
+where the run goes.
 
 ## 4. MCP server (`server/`)
 

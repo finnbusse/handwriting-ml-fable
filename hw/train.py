@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import collections
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -54,7 +55,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from . import dataset, prep, sources
+from . import dataset, lora, prep, sources
 from .base import ensure_base
 from .config import MAIN_WRITER
 from .charset import BASE_CHARSET, DEFAULT_CHARSET, EXTRA_CHARS, Charset
@@ -88,14 +89,23 @@ class Corpus:
     def __init__(self, inks: list[Ink], report: dict, charset: Charset, mu, std, seed: int = 0,
                  max_points: int = dataset.MAX_POINTS, long_points: int = 1250, special_share: float = 0.3,
                  train_all: bool = False, window_chars: tuple[int, int] = WINDOW_CHARS,
-                 augment: tuple[float, float] = (1.0, 1.0), dot_weight: float = 1.0):
+                 augment: tuple[float, float] = (1.0, 1.0), dot_weight: float = 1.0,
+                 held_out: set | None = None):
+        """`held_out` (ids) replaces dataset.split: those recordings are the
+        held-out side, everything else is trained on.  A few-shot run passes
+        the split of the full set (dataset.few_shot_lines) and then also
+        measures the word gaps on its training lines alone."""
         self.charset, self.mu, self.std = charset, mu, std
         self.window_chars = window_chars
         self.augment, self.dot_weight = augment, dot_weight
         self.xh_model = report["xh_model"]
         self.max_points, self.long_points = max_points, long_points
         self.rng = np.random.default_rng(seed)
-        train, val = dataset.split(inks, train_all=train_all)
+        if held_out is None:
+            train, val = dataset.split(inks, train_all=train_all)
+        else:
+            train = [i for i in inks if i.id not in held_out]
+            val = [i for i in inks if i.id in held_out]
         tw = [i for i in train if i.kind == "word"]
         vw = [i for i in val if i.kind == "word"]
         tl = [i for i in train if i.kind == "line"]
@@ -105,7 +115,7 @@ class Corpus:
         if len(tw) < 50:
             tw = tw + [w for l in tl for w in (dataset.split_words(l) or [])]
             vw = vw + [w for l in vl for w in (dataset.split_words(l) or [])]
-        gap_mean, gap_sd = dataset.measure_gaps(tl + vl)
+        gap_mean, gap_sd = dataset.measure_gaps(tl + vl if held_out is None else tl)
         self.gap = (gap_mean, gap_sd)
         new_chars = charset.chars[len(BASE_CHARSET):]
         self.composer = dataset.LineComposer(tw, gap_mean, gap_sd, max_points=max_points, seed=seed,
@@ -222,6 +232,8 @@ class Corpus:
             real.append(piece)
         items = [self.encode(i, True) for i in real]
         items += [self.encode(self.composer.sample(), True) for _ in range(n_items - len(real))]
+        # with few lines max_repeat caps the real share well below real_share (history.json: real_items)
+        self.last_real = len(real)
         return items
 
     def validation(self):
@@ -307,13 +319,50 @@ def build_model(base_dir: str, charset: Charset):
 
 def load_corpus_inks(cache: str, base_stats: dict, token: str | None, fetch: bool,
                      extra_sources: dict | None = None, writer: str | None = None, legacy: bool = True,
-                     lines_only: bool = False, calibration: str = "letters", line_size: str = "session"):
+                     lines_only: bool = False, calibration: str = "letters", line_size: str = "session",
+                     limit_lines: int | None = None, limit_order: str = "first", seed: int = 0,
+                     train_all: bool = False, limit_ids: list[str] | None = None):
+    """The writer's recordings, prepared.  With `limit_lines` or `limit_ids`
+    (a few-shot run) only the chosen training lines and the held-out lines are
+    kept, and the preparation is fitted on the chosen lines alone
+    (dataset.calibrate: fit); the held-out side is that of the full set
+    (dataset.few_shot_lines) and goes into report["few_shot"]["held_out_ids"]."""
     raw = sources.load_all(cache, token=token, fetch=fetch, extra=extra_sources, writer=writer, legacy=legacy,
                            lines_only=lines_only)
     raw, excluded = dataset.apply_exclusions(raw, dataset.load_exclusions())
     inks, report = dataset.calibrate_cached(raw, base_stats, cache, calibration=calibration, line_size=line_size)
+    if limit_lines or limit_ids is not None:
+        # the split is taken from the full set as a run without the limit prepares it, so that every n is
+        # scored on the same held-out lines; then the n lines and those are prepared again, fitted on the n
+        train_ids, held_out = dataset.few_shot_lines(inks, limit_lines, limit_order, seed, train_all, ids=limit_ids)
+        if limit_ids is not None:
+            limit_lines, limit_order = len(train_ids), "ids"
+        keep = set(train_ids) | held_out
+        inks, report = dataset.calibrate_cached([r for r in raw if r.id in keep], base_stats, cache,
+                                                calibration=calibration, line_size=line_size, fit=set(train_ids))
+        have = {i.id for i in inks}
+        report = dict(report, few_shot={
+            "limit_lines": limit_lines, "limit_order": limit_order,
+            "train_line_ids": [i for i in train_ids if i in have],
+            "held_out_ids": sorted(held_out & have),
+            # lines the preparation fitted on n lines drops although the full one kept them (normally none)
+            "dropped_ids": sorted(keep - have)})
+        if held_out - have:
+            # every n must be scored on the same held-out lines, or the numbers do not compare
+            raise ValueError(f"the preparation fitted on {limit_lines} lines drops held-out lines "
+                             f"{sorted(held_out - have)}; the run would be scored on fewer lines than the others")
     report["excluded"] = excluded
+    report["data_snapshot"] = data_snapshot(raw)
     return inks, report
+
+
+def data_snapshot(raw: list[Ink]) -> dict:
+    """Which recordings a run started from (after the exclusions): their
+    number and a hash of their sorted ids.  Runs compare only when these
+    agree -- new recordings move the 8 % held out by dataset.split and so
+    also which lines count as the first n."""
+    ids = sorted(r.id for r in raw)
+    return {"recordings": len(ids), "ids_sha256": hashlib.sha256("\n".join(ids).encode()).hexdigest()}
 
 
 def main(argv=None, hooks=None):
@@ -387,7 +436,66 @@ def main(argv=None, hooks=None):
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max-minutes", type=float, default=0, help="stop after this many minutes (0 = no limit)")
+    ad = ap.add_argument_group("adapters (hw/lora.py): train a few tensors next to the frozen network instead of all of it")
+    ad.add_argument("--adapter", choices=("none",) + lora.KINDS, default="none",
+                    help="none = fine-tune every weight; lora = low-rank updates of the --lora-targets plus the "
+                         "--adapter-extra; bias = the extras only")
+    ad.add_argument("--lora-rank", type=int, default=8)
+    ad.add_argument("--lora-alpha", type=float, default=None,
+                    help=f"size of the low-rank update (default {lora.DEFAULT_ALPHA:g}); see --lora-scaling")
+    ad.add_argument("--lora-scaling", choices=lora.SCALINGS, default="sqrt",
+                    help="sqrt = scale alpha / sqrt(rank) (rsLoRA: the step size stays about the same for every "
+                         "rank, so a rank sweep changes only the capacity); rank = alpha / rank (original LoRA)")
+    ad.add_argument("--lora-targets", nargs="+", choices=list(lora.TARGETS), default=list(lora.TARGETS),
+                    help="weight matrices with a low-rank update: lstm (the three W_xh), window, head")
+    ad.add_argument("--adapter-extra", nargs="*", choices=list(lora.EXTRAS), default=list(lora.EXTRAS),
+                    help="trained in full next to it: bias (every bias and peephole), newchars (the rows that read "
+                         "the appended characters; --new-char-boost acts on them).  Give the option alone for none")
+    fs = ap.add_argument_group("few-shot: imitate a writer who has written only a few lines")
+    fs.add_argument("--limit-lines", type=int, default=None,
+                    help="train on this many lines of the training side only; the held-out lines stay those of a "
+                         "run without the limit, and the preparation (sizes, resampling, word gaps) is measured on "
+                         "these lines alone.  Needs --lines-only and --no-legacy")
+    fs.add_argument("--limit-order", choices=("first", "random"), default="first",
+                    help="first = the earliest lines by recording time (what a new writer has), random = seeded "
+                         "by --seed")
+    fs.add_argument("--limit-ids", default=None, metavar="FILE",
+                    help="instead of --limit-lines: train on exactly the lines whose ids this file lists (one per "
+                         "line, # starts a comment; see data/selections), e.g. to compare which sentences a "
+                         "writer should write.  Each has to be a line of the training side")
     args = ap.parse_args(argv)
+    limited = args.limit_lines is not None or args.limit_ids is not None
+    if limited and not (args.lines_only and args.no_legacy):
+        ap.error("--limit-lines and --limit-ids need --lines-only and --no-legacy (single words and older "
+                 "datasets would be recordings outside the limit)")
+    if args.limit_lines is not None and args.limit_ids is not None:
+        ap.error("give --limit-lines or --limit-ids, not both")
+    if args.limit_lines is not None and args.limit_lines < 1:
+        ap.error("--limit-lines must be at least 1")
+    limit_ids = None
+    if args.limit_ids is not None:
+        try:
+            with open(args.limit_ids, encoding="utf-8") as f:
+                limit_ids = [t for t in (line.split("#", 1)[0].strip() for line in f) if t]
+        except OSError as e:
+            ap.error(f"--limit-ids: {e}")
+        if not limit_ids:
+            ap.error(f"--limit-ids: {args.limit_ids} lists no ids")
+    if args.adapter != "none" and args.resume_from:
+        ap.error("--resume-from does not continue adapter runs; start the run again")
+    if args.resume_from and os.path.exists(os.path.join(args.resume_from, "last", "adapter.pt")):
+        ap.error(f"{args.resume_from} was an adapter run; --resume-from does not continue those")
+    # checked here, before the data preparation, rather than when the adapter is made
+    if args.adapter == "lora" and args.lora_rank < 1:
+        ap.error("--lora-rank must be at least 1")
+    if args.adapter == "bias" and not args.adapter_extra:
+        ap.error("--adapter bias with an empty --adapter-extra trains nothing")
+    if args.adapter == "bias":
+        ignored = [o for o, given in (("--lora-rank", args.lora_rank != 8), ("--lora-alpha", args.lora_alpha is not None),
+                                      ("--lora-targets", args.lora_targets != list(lora.TARGETS)),
+                                      ("--lora-scaling", args.lora_scaling != "sqrt")) if given]
+        if ignored:
+            print(f"note: --adapter bias has no low-rank part; {' '.join(ignored)} has no effect", flush=True)
 
     if args.threads:
         torch.set_num_threads(args.threads)
@@ -416,14 +524,18 @@ def main(argv=None, hooks=None):
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_ACCESS_TOKEN")
     inks, report = load_corpus_inks(args.cache, base_stats, token, fetch=not args.no_fetch,
                                     writer=args.writer, legacy=not args.no_legacy, lines_only=args.lines_only,
-                                    calibration=args.calibration, line_size=args.line_size)
+                                    calibration=args.calibration, line_size=args.line_size,
+                                    limit_lines=args.limit_lines, limit_order=args.limit_order, seed=args.seed,
+                                    train_all=args.train_all, limit_ids=limit_ids)
+    few_shot = report.get("few_shot")
     if args.level_words:
         inks = [dataset.level_words(i) if i.kind == "line" else i for i in inks]
     corpus = Corpus(inks, report, charset, mu, std, seed=args.seed, special_share=args.special_share,
                     train_all=args.train_all, window_chars=tuple(args.window_chars), max_points=args.max_points,
-                    augment=tuple(args.augment), dot_weight=args.dot_weight)
+                    augment=tuple(args.augment), dot_weight=args.dot_weight,
+                    held_out=set(few_shot["held_out_ids"]) if few_shot else None)
     val_real, val_comp = corpus.validation()
-    print("data:", json.dumps({**corpus.counts, "gap_xh": [round(g, 2) for g in corpus.gap],
+    print("data:", json.dumps({**corpus.counts, "snapshot": report["data_snapshot"], "gap_xh": [round(g, 2) for g in corpus.gap],
                                "xh_model": round(report["xh_model"], 1), "step_xh": round(report["step_xh"], 4),
                                "calibration": args.calibration, "line_size": args.line_size,
                                "excluded": report["excluded"],
@@ -435,10 +547,69 @@ def main(argv=None, hooks=None):
             "writer": args.writer, "lines_only": bool(args.lines_only), "level_words": bool(args.level_words),
             "window_chars": list(args.window_chars), "augment": list(args.augment),
             "dot_weight": args.dot_weight, "input_noise": args.input_noise, "calibration": args.calibration,
-            "line_size": args.line_size, "max_points": args.max_points}
+            "line_size": args.line_size, "max_points": args.max_points,
+            # enough to trace a result back: every option, which recordings were there, which lines were held out
+            "args": vars(args), "data_snapshot": report["data_snapshot"],
+            "held_out_line_ids": sorted(i.id for i in corpus.val_lines)}
+    if few_shot:
+        meta["few_shot"] = {"limit_lines": few_shot["limit_lines"], "limit_order": few_shot["limit_order"],
+                            "train_lines": len(few_shot["train_line_ids"]), "held_out_lines": len(corpus.val_lines),
+                            "train_line_ids": few_shot["train_line_ids"], "dropped_ids": few_shot["dropped_ids"]}
+        print(f"few-shot: {len(few_shot['train_line_ids'])} lines ({few_shot['limit_order']}), "
+              f"{len(corpus.val_lines)} held-out lines", flush=True)
+
+    # ---------------------------------------------------------------- adapter
+    # With an adapter the network's own weights stay at their starting values
+    # (`base`) and are never changed; the optimiser, clipping, the running
+    # average and raw.pt work on the adapter's tensors, and what is judged and
+    # saved is base + adapter (merged), with adapter.pt next to model.pt.
+    adapter, base = None, None
+    if args.adapter != "none":
+        start_dir = args.init or args.base
+        with open(os.path.join(start_dir, "meta.json"), encoding="utf-8") as f:
+            start_charset = json.load(f).get("charset", BASE_CHARSET)
+        base = {n: p.detach().clone() for n, p in model.named_parameters()}
+        for p in model.parameters():
+            p.requires_grad_(False)
+        adapter = lora.create({n: t.cpu() for n, t in base.items()}, args.adapter, args.lora_rank, args.lora_alpha,
+                              args.lora_targets, args.adapter_extra, n_base_chars=len(BASE_CHARSET) + 1,
+                              hidden=model.hidden_size, seed=args.seed, scaling=args.lora_scaling)
+        adapter["tensors"] = {n: t.to(device) for n, t in adapter["tensors"].items()}
+        adapter["header"].update(charset=charset.chars, base={
+            "dir": os.path.normpath(start_dir),          # as given, so that lora.merge_files can find it
+            "sha256": lora.file_sha256(os.path.join(start_dir, "model.pt")), "charset": start_charset})
+        info = lora.adapter_info(adapter)
+        meta["adapter"] = info
+        n_all = sum(p.numel() for p in model.parameters())
+        print(f"adapter: {args.adapter}" + (f" rank {info['rank']} alpha {info['alpha']:g} scaling {info['scaling']} on "
+                                             f"{' '.join(info['targets'])}" if args.adapter == "lora" else "")
+              + f", extras {' '.join(info['extras']) or 'none'}: trains {info['params']:,} of {n_all:,} parameters "
+              f"({100 * info['params'] / n_all:.2f} %), {info['bytes_float32'] / 1024:.0f} kB as float32 "
+              f"({info['bytes_float16'] / 1024:.0f} kB as float16)", flush=True)
+        if info["no_saving"]:
+            print(f"note: at this rank the factors of {' '.join(info['no_saving'])} hold at least as many numbers "
+                  "as the matrix itself", flush=True)
+        if args.new_char_boost != 1.0 and "newchars" not in info["extras"]:
+            print("note: --new-char-boost acts on the newchars extra, which this adapter does not train", flush=True)
+
+    def trained():
+        """name -> tensor of what the optimiser changes."""
+        return dict(model.named_parameters()) if adapter is None else adapter["tensors"]
+
+    def export_adapter():
+        """The adapter as it is judged and saved (its running average)."""
+        return lora.with_tensors(adapter, ema if ema is not None else adapter["tensors"])
+
+    def forward(target, tk, tl, inputs):
+        if adapter is None:
+            return model.forward(target, tk, tl, inputs=inputs)
+        # the merged weights are built once per step; the network reads them at every time step
+        return torch.func.functional_call(model, lora.merged(base, adapter), (target, tk, tl), {"inputs": inputs})
 
     def save(name: str, extra: dict):
         Synthesizer(model, charset, mu, std, dict(meta)).save(os.path.join(args.out, name), extra)
+        if adapter is not None:
+            lora.save(export_adapter(), os.path.join(args.out, name, "adapter.pt"))
 
     def to_dev(batch):
         return [t.to(device) for t in batch]
@@ -474,11 +645,14 @@ def main(argv=None, hooks=None):
     @contextlib.contextmanager
     def exported():
         """The weights as they are judged and saved: the running average of the
-        training weights."""
+        training weights (with an adapter: base + the adapter's running average)."""
         params = dict(model.named_parameters())
         backup = {n: p.detach().clone() for n, p in params.items()}
         with torch.no_grad():
-            if ema is not None:
+            if adapter is not None:
+                for n, w in lora.merged(base, export_adapter()).items():
+                    params[n].copy_(w)
+            elif ema is not None:
                 for n, p in params.items():
                     p.copy_(ema[n])
         try:
@@ -488,7 +662,7 @@ def main(argv=None, hooks=None):
                 for n, p in params.items():
                     p.copy_(backup[n])
 
-    opt = torch.optim.Adam(model.parameters(), lr=args.lr)
+    opt = torch.optim.Adam(model.parameters() if adapter is None else lora.parameters(adapter), lr=args.lr)
     # The appended characters (umlauts, sharp s ...) start as copies of similar
     # base letters.  Fine-tuning takes comparatively few, small steps -- enough
     # to bend a hand, too little to pull "ä" away from "a".  Two things help:
@@ -500,6 +674,9 @@ def main(argv=None, hooks=None):
     new_idx = torch.arange(n_base, charset.size, device=device)
     boosted = [(model.lstm1.W_xh, 3 + new_idx), (model.lstm2.W_xh, 3 + H + new_idx),
                (model.lstm3.W_xh, 3 + H + new_idx)] if args.new_char_boost != 1.0 and len(new_idx) else []
+    if adapter is not None:              # the same rows, held by the adapter as row deltas
+        boosted = [(t, torch.arange(t.shape[0], device=device)) for n, t in adapter["tensors"].items()
+                   if n.endswith(".rows")] if args.new_char_boost != 1.0 else []
     steps_per_epoch = math.ceil(args.epoch_items / args.batch)
     total_steps = steps_per_epoch * args.epochs
     start = resumed["epoch"] if resumed else 0
@@ -523,7 +700,7 @@ def main(argv=None, hooks=None):
     rng = np.random.default_rng(args.seed + 1)
     noise_gen = torch.Generator().manual_seed(args.seed + 2)
     if args.ema > 0:
-        ema = {n: p.detach().clone() for n, p in model.named_parameters()}
+        ema = {n: p.detach().clone() for n, p in trained().items()}
     if resumed:
         history, best, best_epoch = resumed["history"], resumed["best"], resumed["best_epoch"]
         t0 = time.time() - 60 * resumed.get("minutes", 0)
@@ -548,17 +725,20 @@ def main(argv=None, hooks=None):
             break
         model.train()
         items = corpus.epoch(args.epoch_items, args.real_share)
-        run, pts, t_ep = 0.0, 0, time.time()
+        run, pts, t_ep, norms = 0.0, 0, time.time(), []
         for b in batches(items, args.batch, rng, weights=True):
             x, xl, tk, tl, w = to_dev(b)
             inputs, target = jittered(x, args.input_noise, noise_gen) if args.input_noise > 0 else (None, x)
             mask = (torch.arange(x.shape[1], device=device)[None, :] < xl[:, None]).float()
-            per_point = -model.forward(target, tk, tl, inputs=inputs).log_prob(target) * mask
+            per_point = -forward(target, tk, tl, inputs).log_prob(target) * mask
             nll = per_point.sum(dim=1)                       # what is reported: every point counts once
             loss = (per_point * w).sum() / xl.sum()
             opt.zero_grad(set_to_none=True)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
+            # the norm before clipping goes into history.json: an adapter's gradient is far smaller than that of
+            # the whole network, so the same --clip acts on one and practically never on the other
+            norms.append(float(torch.nn.utils.clip_grad_norm_(
+                model.parameters() if adapter is None else trained().values(), args.clip)))
             before = [W.detach()[rows].clone() for W, rows in boosted]
             opt.step()
             with torch.no_grad():
@@ -569,7 +749,7 @@ def main(argv=None, hooks=None):
                 n_updates += 1
                 d = min(args.ema, (1 + n_updates) / (10 + n_updates))     # follows quickly at first
                 with torch.no_grad():
-                    for n, p in model.named_parameters():
+                    for n, p in trained().items():
                         ema[n].mul_(d).add_(p.detach(), alpha=1 - d)
             run += float(nll.detach().sum())
             pts += int(xl.sum())
@@ -583,9 +763,13 @@ def main(argv=None, hooks=None):
                 best, best_epoch, flag = (best if math.isnan(score) else score), epoch, " *"
                 save("best", extra)
             save("last", extra)
-        torch.save(model.state_dict(), os.path.join(args.out, "last", "raw.pt"))
+        if adapter is None:
+            torch.save(model.state_dict(), os.path.join(args.out, "last", "raw.pt"))
+        else:                                    # the adapter's own training values
+            lora.save(adapter, os.path.join(args.out, "last", "raw.pt"))
         history.append(dict(epoch=epoch, train=run / pts, val_real=v_real, val_composed=v_comp, score=score,
-                            sd_shift=shift, seconds=time.time() - t_ep))
+                            sd_shift=shift, seconds=time.time() - t_ep, real_items=corpus.last_real,
+                            grad_norm=float(np.median(norms)), clipped=float(np.mean(np.array(norms) > args.clip))))
         print(f"epoch {epoch:2d} | train {run / pts:.4f} | val real {v_real:.4f} | val composed {v_comp:.4f}"
               f" | spread {shift:+.2f} | {time.time() - t_ep:.0f}s | lr {sched.get_last_lr()[0]:.1e}{flag}", flush=True)
         with open(os.path.join(args.out, "history.json"), "w") as f:
