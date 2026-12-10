@@ -145,7 +145,7 @@ def synthetic_line(writer, k):
                meta={"created_at": f"2026-11-01T10:{k:02d}:00Z", "session": writer})
 
 
-def test_prepare_writer_fits_on_his_own_training_lines(monkeypatch):
+def test_prepare_writer_fits_on_the_writers_own_training_lines(monkeypatch):
     from hw import train
     raw = [synthetic_line("b2", k) for k in range(60)]
     calls = []
