@@ -16,3 +16,8 @@ web/model/
 # isolated working copies of background agents
 .claude/worktrees/
 viewer_tmp/
+
+# BRUSH (licensed for non-commercial research only, docs/SPEC.md 3.2): the zip and any cache
+# built from it must never be committed (scripts/brush_prepare.py defaults to data_cache/brush)
+refined_BRUSH.zip*
+brush_cache/
