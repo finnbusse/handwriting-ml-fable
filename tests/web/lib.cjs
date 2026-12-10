@@ -191,4 +191,74 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 }
 
-module.exports = { BROWSER, setWriter, switchWriter, until, assert, launch, start, newApp, pen, glyph, canvasRect, settle, lines, schemaErrors, shot, check, summary, FAKE_TOKEN, FAKE_USER, SHOTS };
+// ---- the screen and a model repo (browser_check.cjs, test_hardening.cjs) ----
+
+const zlib = require('zlib');
+const http = require('http');
+const FIX = path.resolve(__dirname, '..', 'engine', 'fixtures');
+const REPO = `/${FAKE_USER}/handwriting-fable-model/resolve/main/`;
+const closers = [];
+/** Closes the servers modelRepo() started. */
+async function closeServers() { for (const c of closers.splice(0)) await c(); }
+
+/** A screenshot's pixels (PNG, 8 bit, RGB or RGBA, not interlaced): { w, h, ch, data }. */
+function png(buf) {
+  let o = 8, w = 0, h = 0, type = 0;
+  const idat = [];
+  while (o < buf.length) {
+    const len = buf.readUInt32BE(o), name = buf.toString('latin1', o + 4, o + 8), body = buf.subarray(o + 8, o + 8 + len);
+    if (name === 'IHDR') { w = body.readUInt32BE(0); h = body.readUInt32BE(4); type = body[9]; if (body[8] !== 8 || body[12] || (type !== 2 && type !== 6)) throw new Error('png kind'); }
+    else if (name === 'IDAT') idat.push(body);
+    o += 12 + len;
+  }
+  const ch = type === 6 ? 4 : 3, row = w * ch, raw = zlib.inflateSync(Buffer.concat(idat)), data = Buffer.alloc(row * h);
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * (row + 1)], src = y * (row + 1) + 1, dst = y * row;
+    for (let x = 0; x < row; x++) {
+      const a = x >= ch ? data[dst + x - ch] : 0, b = y ? data[dst + x - row] : 0, c = x >= ch && y ? data[dst + x - row - ch] : 0;
+      let v = raw[src + x];
+      if (f === 1) v += a; else if (f === 2) v += b; else if (f === 3) v += (a + b) >> 1;
+      else if (f === 4) { const q = a + b - c, pa = Math.abs(q - a), pb = Math.abs(q - b), pc = Math.abs(q - c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+      data[dst + x] = v & 255;
+    }
+  }
+  return { w, h, ch, data };
+}
+/** Dark pixels of an element as the screen shows it (a screenshot, not a canvas read by script). */
+async function onScreen(page, selector) {
+  const el = page.locator(selector).first();
+  if (!(await el.count()) || !(await el.isVisible())) return { dark: 0, w: 0, h: 0, none: true };
+  const { w, h, ch, data } = png(await el.screenshot());
+  let dark = 0;
+  for (let i = 0; i < data.length; i += ch) if (data[i] + data[i + 1] + data[i + 2] < 330) dark++;
+  return { dark, w, h };
+}
+
+/** The model repo as a mock (the test model in tests/engine/fixtures); model.bin is
+ *  redirected to another host, as Hugging Face does.  Returns the hf handler of newApp. */
+async function modelRepo() {
+  const BIN = fs.readFileSync(path.join(FIX, 'model.bin'));
+  const MAN = JSON.parse(fs.readFileSync(path.join(FIX, 'model.json'), 'utf8'));
+  const srv = http.createServer((req, res) => {
+    const cors = { 'access-control-allow-origin': '*', 'access-control-expose-headers': '*', 'access-control-allow-headers': '*' };
+    if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
+    res.writeHead(200, Object.assign({ 'content-type': 'application/octet-stream', 'content-length': BIN.length }, cors));
+    res.end(BIN);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  closers.push(() => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }));
+  const cdn = `http://127.0.0.1:${srv.address().port}`;
+  return async (req) => {
+    const u = new URL(req.url);
+    if (u.pathname === '/api/whoami-v2') return { status: 200, body: { name: FAKE_USER } };
+    if (!u.pathname.startsWith(REPO)) return null;
+    const file = u.pathname.slice(REPO.length);
+    if (file === 'model.json') return { status: 200, body: JSON.stringify(MAN) };
+    if (file === 'trained_on.json') return { status: 200, body: { date: '2026-11-20', lines: 100 } };
+    // (WebKit's driver cannot answer with a redirect: there the file comes straight away)
+    if (file === 'model.bin') return BROWSER === 'webkit' ? { status: 200, headers: { 'content-type': 'application/octet-stream' }, body: BIN } : { status: 302, headers: { location: `${cdn}/repos/ab/cd/model.bin?download=true` }, body: '' };
+    return { status: 404 };
+  };
+}
+
+module.exports = { png, onScreen, modelRepo, closeServers, FIX, BROWSER, setWriter, switchWriter, until, assert, launch, start, newApp, pen, glyph, canvasRect, settle, lines, schemaErrors, shot, check, summary, FAKE_TOKEN, FAKE_USER, SHOTS };

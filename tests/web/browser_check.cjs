@@ -9,7 +9,6 @@
 // Needs the test model in tests/engine/fixtures (not in git); without it the file is skipped.
 const fs = require('fs');
 const path = require('path');
-const http = require('http');
 const L = require('./lib.cjs');
 
 const FIX = path.resolve(__dirname, '..', 'engine', 'fixtures');
@@ -17,69 +16,8 @@ if (!fs.existsSync(path.join(FIX, 'model.json')) || !fs.existsSync(path.join(FIX
   console.log('SKIP: tests/engine/fixtures has no model.json / model.bin; browser check not run');
   process.exit(process.env.HW_NEED_MODEL ? 1 : 0);
 }
-const BIN = fs.readFileSync(path.join(FIX, 'model.bin'));
-const MAN = JSON.parse(fs.readFileSync(path.join(FIX, 'model.json'), 'utf8'));
-const REPO = `/${L.FAKE_USER}/handwriting-fable-model/resolve/main/`;
 const TEXT = 'Liebe Grüße aus dem Urlaub, das Wetter ist herrlich.';
-const closers = [];
-const zlib = require('zlib');
-
-/** A screenshot's pixels (PNG, 8 bit, RGB or RGBA, not interlaced): { w, h, ch, data }. */
-function png(buf) {
-  let o = 8, w = 0, h = 0, type = 0;
-  const idat = [];
-  while (o < buf.length) {
-    const len = buf.readUInt32BE(o), name = buf.toString('latin1', o + 4, o + 8), body = buf.subarray(o + 8, o + 8 + len);
-    if (name === 'IHDR') { w = body.readUInt32BE(0); h = body.readUInt32BE(4); type = body[9]; if (body[8] !== 8 || body[12] || (type !== 2 && type !== 6)) throw new Error('png kind'); }
-    else if (name === 'IDAT') idat.push(body);
-    o += 12 + len;
-  }
-  const ch = type === 6 ? 4 : 3, row = w * ch, raw = zlib.inflateSync(Buffer.concat(idat)), data = Buffer.alloc(row * h);
-  for (let y = 0; y < h; y++) {
-    const f = raw[y * (row + 1)], src = y * (row + 1) + 1, dst = y * row;
-    for (let x = 0; x < row; x++) {
-      const a = x >= ch ? data[dst + x - ch] : 0, b = y ? data[dst + x - row] : 0, c = x >= ch && y ? data[dst + x - row - ch] : 0;
-      let v = raw[src + x];
-      if (f === 1) v += a; else if (f === 2) v += b; else if (f === 3) v += (a + b) >> 1;
-      else if (f === 4) { const q = a + b - c, pa = Math.abs(q - a), pb = Math.abs(q - b), pc = Math.abs(q - c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
-      data[dst + x] = v & 255;
-    }
-  }
-  return { w, h, ch, data };
-}
-/** Dark pixels of an element as the screen shows it (a screenshot, not a canvas read by script). */
-async function onScreen(page, selector) {
-  const el = page.locator(selector).first();
-  if (!(await el.count()) || !(await el.isVisible())) return { dark: 0, w: 0, h: 0, none: true };
-  const { w, h, ch, data } = png(await el.screenshot());
-  let dark = 0;
-  for (let i = 0; i < data.length; i += ch) if (data[i] + data[i + 1] + data[i + 2] < 330) dark++;
-  return { dark, w, h };
-}
-
-/** The model repo as a mock; model.bin is redirected to another host, as Hugging Face does. */
-async function modelRepo() {
-  const srv = http.createServer((req, res) => {
-    const cors = { 'access-control-allow-origin': '*', 'access-control-expose-headers': '*', 'access-control-allow-headers': '*' };
-    if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
-    res.writeHead(200, Object.assign({ 'content-type': 'application/octet-stream', 'content-length': BIN.length }, cors));
-    res.end(BIN);
-  });
-  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  closers.push(() => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }));
-  const cdn = `http://127.0.0.1:${srv.address().port}`;
-  return async (req) => {
-    const u = new URL(req.url);
-    if (u.pathname === '/api/whoami-v2') return { status: 200, body: { name: L.FAKE_USER } };
-    if (!u.pathname.startsWith(REPO)) return null;
-    const file = u.pathname.slice(REPO.length);
-    if (file === 'model.json') return { status: 200, body: JSON.stringify(MAN) };
-    if (file === 'trained_on.json') return { status: 200, body: { date: '2026-11-20', lines: 100 } };
-    // (WebKit's driver cannot answer with a redirect: there the file comes straight away)
-    if (file === 'model.bin') return L.BROWSER === 'webkit' ? { status: 200, headers: { 'content-type': 'application/octet-stream' }, body: BIN } : { status: 302, headers: { location: `${cdn}/repos/ab/cd/model.bin?download=true` }, body: '' };
-    return { status: 404 };
-  };
-}
+const { png, onScreen, modelRepo } = L;
 
 const withLimit = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no result after ${ms / 1000} s`)), ms))]);
 
@@ -134,6 +72,13 @@ const pageInk = (page) => page.evaluate(async () => {
   }
   return out;
 });
+/** A canvas read back by script, read again (up to 4 times, 400 ms apart) until good: Firefox
+ *  155 read a handed-over canvas back blank once between reads with its ink. */
+async function again(read, good) {
+  let v = await read();
+  for (let i = 0; i < 3 && !good(v); i++) { await new Promise((r) => setTimeout(r, 400)); v = await read(); }
+  return v;
+}
 const sheetState = (page) => page.evaluate(() => {
   const d = window.__hw.generate.debug();
   return { phase: d.phase, words: d.page ? d.page.words.length : 0, strokes: d.page ? d.page.strokes.length : 0, settled: d.settled, bad: d.bad };
@@ -142,6 +87,26 @@ const pageState = (page) => page.evaluate(() => {
   const d = window.__hw.generate.pageDebug();
   return { phase: d.phase, done: d.done, total: d.total, placed: d.placed, workers: d.workers, engaged: d.pen.engaged, paused: d.pen.paused, log: d.pen.log.length, order: d.pen.order.length };
 });
+/** How the sheets are drawn, once the arrival check after a text has had its time
+ *  (paint-worker.js: verify): the Diagnose line "Zeichnen", its notes, and whether this device
+ *  remembers that the worker's frames did not arrive. */
+const painting = async (page) => {
+  await page.waitForTimeout(1500);
+  return page.evaluate(() => {
+    const r = window.__hw.diag();
+    let lost = null;
+    try { lost = localStorage.getItem('hw.paintLost'); } catch (_) { lost = null; }
+    return { line: (r.match(/^Zeichnen: .*$/m) || [''])[0], arrived: /Bilder aus dem Hintergrund kommen an/.test(r), notArrived: /Bilder kommen nicht an/.test(r), lost };
+  });
+};
+/** A browser that can hand canvases to a module worker keeps the worker, and a healthy one is
+ *  never taken for one whose frames do not arrive (that would make it draw directly for good). */
+function checkPainting(name, mode, paint, features) {
+  L.check(`${name}: ${mode}: the worker's frames not taken for lost`, !paint.notArrived && !paint.lost, JSON.stringify(paint));
+  const can = features && features.offscreen === true && features.transfer === true && features.moduleWorker === true;
+  if (can) L.check(`${name}: ${mode}: draws in the background`, paint.line === 'Zeichnen: im Hintergrund', JSON.stringify(paint));
+}
+
 const texts = (page) => page.evaluate(() => Object.fromEntries(['gen-note', 'gi-text', 'gm-text', 'pg-note', 'pg-info', 'pg-busy-text'].map((id) => { const e = document.getElementById(id); return [id, e && !e.hidden ? e.textContent.trim().slice(0, 160) : null]; })));
 
 /**
@@ -165,6 +130,17 @@ async function writes(browser, server, opts) {
       await page.waitForFunction(() => window.__hw && window.__hw.generate);
     }
     diag.features = await features(page);
+    if (opts.oldBrowser && diag.features.moduleWorker !== true) {
+      // no module workers: the engine cannot start, and the card says why (no retry offered).
+      // (Firefox from about 150 on has no switch for them any more: then it writes as usual.)
+      await page.waitForSelector('#gen-model[data-kind="old"]:not([hidden])', { timeout: 60000 });
+      diag.card = { text: (await page.textContent('#gm-text')).trim(), retry: await page.isVisible('#gm-retry') };
+      L.check(`${opts.name}: says the browser is too old, names what to do`, /zu alt/.test(diag.card.text) && /Firefox auf Version 114/.test(diag.card.text) && /Chrome oder Edge/.test(diag.card.text), JSON.stringify(diag.card));
+      L.check(`${opts.name}: no retry for a browser too old`, !diag.card.retry, JSON.stringify(diag.card));
+      diag.report = await page.evaluate(() => window.__hw.diag());
+      L.check(`${opts.name}: the diagnostics name it`, /Modell: startet nicht \(keine Modul-Worker\)/.test(diag.report), diag.report);
+      throw Object.assign(new Error('done'), { done: true });
+    }
     await page.waitForSelector('#gen-work:not([hidden])', { timeout: 60000 });
     diag.steps.push('model ready');
 
@@ -174,12 +150,14 @@ async function writes(browser, server, opts) {
     await page.click('#gen-write');
     let s = null;
     await L.until(async () => { s = await sheetState(page); return s.phase === 'idle' && s.words > 0 && s.settled === s.strokes; }, 180000, 200).catch(() => {});
-    diag.sheet = { ...(s || await sheetState(page)), ink: await withLimit(sheetInk(page), 20000, 'sheet ink').catch((e) => String(e.message)), texts: await texts(page) };
+    diag.sheet = { ...(s || await sheetState(page)), ink: await withLimit(again(() => sheetInk(page), (v) => v.n > 300), 20000, 'sheet ink').catch((e) => String(e.message)), texts: await texts(page) };
     L.check(`${opts.name}: Zettel writes the text`, diag.sheet.phase === 'idle' && diag.sheet.words > 0, JSON.stringify(diag.sheet));
     L.check(`${opts.name}: Zettel has ink on the sheet`, diag.sheet.ink && diag.sheet.ink.n > 300, JSON.stringify(diag.sheet.ink));
     const seen = await onScreen(page, '#gen-paper');
     diag.sheet.screen = { before: blank, after: seen };
     L.check(`${opts.name}: Zettel shows the ink on the screen`, seen.dark - blank.dark > 200, JSON.stringify(diag.sheet.screen));
+    diag.sheet.paint = await painting(page);
+    checkPainting(opts.name, 'Zettel', diag.sheet.paint, diag.features);
 
     // ---- Seite ----
     await page.click('.gen-modes [data-mode="seite"]');
@@ -193,27 +171,31 @@ async function writes(browser, server, opts) {
     await page.click('#pg-write');
     let p = null;
     await L.until(async () => { p = await pageState(page); return p.phase === 'idle' && p.total > 0 && p.done === p.total && !p.engaged; }, 240000, 250).catch(() => {});
-    diag.pages = { ...(p || await pageState(page)), ink: await withLimit(pageInk(page), 20000, 'page ink').catch((e) => String(e.message)), texts: await texts(page) };
+    diag.pages = { ...(p || await pageState(page)), ink: await withLimit(again(() => pageInk(page), (v) => v[0] > 300), 20000, 'page ink').catch((e) => String(e.message)), texts: await texts(page) };
     L.check(`${opts.name}: Seite writes every piece`, diag.pages.phase === 'idle' && diag.pages.total > 0 && diag.pages.done === diag.pages.total && !diag.pages.engaged, JSON.stringify(diag.pages));
     L.check(`${opts.name}: Seite has ink on the page`, Array.isArray(diag.pages.ink) && diag.pages.ink[0] > 300, JSON.stringify(diag.pages.ink));
     await page.evaluate(() => { const s = document.getElementById('pg-stage'); if (s) s.scrollTop = 0; });
     await page.waitForTimeout(400);
     diag.pages.screen = await onScreen(page, '#pg-pages .pg-page');
     L.check(`${opts.name}: Seite shows the ink on the screen`, diag.pages.screen.dark > 200, JSON.stringify(diag.pages.screen));
+    diag.pages.paint = await painting(page);
+    checkPainting(opts.name, 'Seite', diag.pages.paint, diag.features);
     // the PDF of what is written
     const pdf = await withLimit((async () => { const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#pg-pdf')]); return fs.statSync(await dl.path()).size; })(), 30000, 'PDF').catch((e) => String(e.message));
     diag.pdfBytes = pdf;
     L.check(`${opts.name}: the PDF is saved`, typeof pdf === 'number' && pdf > 2000, String(pdf));
   } catch (e) {
-    diag.exception = String(e && e.stack ? e.stack : e).slice(0, 600);
-    // what the person has in front of them: the visible text, and what the page is waiting for
-    diag.seen = app ? await app.page.evaluate(() => ({
-      hash: location.hash, ready: !!window.__hwReady,
-      text: (document.querySelector('main') || document.body).innerText.replace(/\s+/g, ' ').trim().slice(0, 500),
-      auth: !!localStorage.getItem('hw.auth'),
-      pending: performance.getEntriesByType('resource').filter((r) => !r.responseEnd).map((r) => r.name.slice(0, 90)).slice(0, 6),
-    })).catch((x) => String(x.message).slice(0, 100)) : null;
-    L.check(`${opts.name}: ran without exception`, false, diag.exception);
+    if (!(e && e.done)) {         // (done: the case ended early on purpose, oldBrowser)
+      diag.exception = String(e && e.stack ? e.stack : e).slice(0, 600);
+      // what the person has in front of them: the visible text, and what the page is waiting for
+      diag.seen = app ? await app.page.evaluate(() => ({
+        hash: location.hash, ready: !!window.__hwReady,
+        text: (document.querySelector('main') || document.body).innerText.replace(/\s+/g, ' ').trim().slice(0, 500),
+        auth: !!localStorage.getItem('hw.auth'),
+        pending: performance.getEntriesByType('resource').filter((r) => !r.responseEnd).map((r) => r.name.slice(0, 90)).slice(0, 6),
+      })).catch((x) => String(x.message).slice(0, 100)) : null;
+      L.check(`${opts.name}: ran without exception`, false, diag.exception);
+    }
   }
   diag.errors = app ? app.errors.slice(0, 20) : [];
   diag.console = messages.slice(0, 30);
@@ -232,7 +214,8 @@ async function writes(browser, server, opts) {
 // (HW_FIREFOX_VARIANTS=1; the plain case only).
 const VARIANTS = [
   { name: 'strict-privacy', prefs: { 'privacy.resistFingerprinting': true } },
-  { name: 'no-module-workers', prefs: { 'dom.workers.modules.enabled': false } },
+  // (the engine cannot start without them: the case expects the card that says so)
+  { name: 'no-module-workers', prefs: { 'dom.workers.modules.enabled': false }, oldBrowser: true },
   { name: 'no-offscreen-canvas', prefs: { 'gfx.offscreencanvas.enabled': false } },
   { name: 'no-site-data', prefs: { 'network.cookie.cookieBehavior': 2 } },
   { name: 'no-wasm', prefs: { 'javascript.options.wasm': false } },
@@ -266,7 +249,7 @@ const VARIANTS = [
       for (const v of VARIANTS) {
         if (only.length && !only.includes(v.name)) continue;
         const b = await L.launch({ firefoxUserPrefs: v.prefs });
-        await writes(b, server, { name: v.name });
+        await writes(b, server, { name: v.name, oldBrowser: v.oldBrowser });
         await b.close().catch(() => {});
       }
     }
@@ -274,7 +257,7 @@ const VARIANTS = [
     console.error(e); L.check('check ran without exception', false, String(e));
   } finally {
     await server.close();
-    for (const c of closers) await c();
+    await L.closeServers();
   }
   process.exit(L.summary() ? 0 : 1);
 })();
