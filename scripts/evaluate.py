@@ -24,6 +24,18 @@ follows how narrow the predicted spread is, see hw/train.py):
   same_text      how much the ink length varies when one text is written
                  several times (pieces of a page should match in size)
 
+Other writers (docs/SPEC.md 3.2): with --brush-cache (a BRUSH writer b<number>)
+or --panel FILE --pool N the real lines are named, not split off: a model's own
+held-out lines (meta held_out_line_ids), prepared with the same fit as its
+training (meta few_shot.train_line_ids, or every other line), or for a model
+that never saw the writer (an unadapted base) the panel's held-out lines,
+prepared fitted on the first N lines of the panel's pool.  The measurements on
+the German texts are the same; "style" and the two ratios then compare with
+that writer's real lines.
+
+    python scripts/evaluate.py RUN/best --brush-cache DIR --writer b12
+    python scripts/evaluate.py artifacts/base --brush-cache DIR --writer b12 --panel data/panels/brush12.json --pool 50
+
 It prints one JSON object, writes it to <out>/metrics.json and draws sheets to
 look at.  Numbers of two models are comparable when both were evaluated with
 the same seeds; the spread between seeds of one model is reported too.
@@ -39,7 +51,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root, for "hw"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))                    # the other scripts
 
-from hw import dataset, page, prep  # noqa: E402
+from hw import brush, dataset, page, panel, prep  # noqa: E402
 from hw.config import MAIN_WRITER  # noqa: E402
 from hw.ink import Ink, contact_sheet  # noqa: E402
 from hw.sampling import Synthesizer, expected_dots  # noqa: E402
@@ -107,7 +119,93 @@ def ink_per_letter(ink):
     return float(d.sum()) / max(len(ink.text.replace(" ", "")), 1)
 
 
-def main():
+def dot_rate(written, texts) -> float:
+    """Dots set as a share of what `texts` call for.  The expected dots are
+    counted on the texts as written, not as the model's alphabet normalises
+    them: a model without umlauts (the pretrained base writes 'a' for 'ä') has
+    missed those dots, and counting them on its own text (10 dots instead of
+    86 for the umlaut texts) would make it look better than any model that
+    writes umlauts.  For a model with the full alphabet both counts are the
+    same.  A piece gets credit for at most the dots its own text calls for."""
+    return sum(min(count_dots(i, 1.0), expected_dots(i.text)) for i in written) / sum(expected_dots(t) for t in texts)
+
+
+def style_summary(per_seed: list[dict]) -> tuple[dict, dict]:
+    """The style differences (generated minus real) averaged over the seeds,
+    and their spread between seeds: with one seed a style difference between
+    two models can be noise."""
+    keys = per_seed[0]["style"]
+    gone = {k for k in keys if any(m["style"][k] is None for m in per_seed)}
+    mean = {k: None if k in gone else round(float(np.mean([m["style"][k] for m in per_seed])), 3) for k in keys}
+    sd = {k: None if k in gone else round(float(np.std([m["style"][k] for m in per_seed])), 3) for k in keys}
+    return mean, sd
+
+
+def real_sheet_allowed(args) -> bool:
+    """real_vs_model.png shows the writer's real lines and their texts: never
+    for a BRUSH writer (they may not leave the machine, docs/SPEC.md 3.2),
+    and not with --no-real-sheet."""
+    return not (args.no_real_sheet or brush.is_writer(args.writer))
+
+
+def named_real_lines(syn, args, base_stats, token):
+    """The real lines of another writer (--brush-cache, --panel): (lines, what
+    goes into metrics.json about them, the report of their preparation).
+
+    Lines the model has trained on never count: with --panel, a model trained
+    on this writer must have held out every one of the panel's held-out lines,
+    and a model whose base trained on the writer (a shared base, meta mix or
+    base_writers) is refused (the evaluation stops).  The preparation is the
+    training's own: the same calibration and line-size modes, fitted on the
+    same lines; so a model trained on the writer with --panel must be
+    evaluated with its own --pool."""
+    meta = syn.meta
+    own = meta.get("writer") == args.writer and bool(meta.get("held_out_line_ids"))
+    fs = meta.get("few_shot")
+    if args.panel:
+        train_ids, held = panel.lines(args.panel, args.writer, args.pool)
+        seen = set(meta.get("base_writers") or []) | set((meta.get("mix") or {}).get("writers") or {})
+        if not own and meta.get("writer") == args.writer:
+            seen.add(args.writer)
+        if args.writer in seen:
+            sys.exit(f"{args.model_dir} (or the base it started from) has trained on {args.writer}: it cannot be "
+                     "tested on that writer's panel lines")
+        if own:
+            trained = (set(fs["train_line_ids"]) if fs
+                       else set(held) - set(meta["held_out_line_ids"]))        # without a limit: all but its held-out
+            leak = sorted(set(held) & trained)
+            if leak:
+                sys.exit(f"{args.model_dir} has trained on held-out lines of the panel: {leak[:5]}")
+            # the real lines must be prepared with the training's own fit: the same panel lines and the same N
+            margs = meta.get("args") or {}
+            if (meta.get("held_out_from") != "panel" or margs.get("pool") != args.pool
+                    or set(meta["held_out_line_ids"]) != set(held)):
+                sys.exit(f"{args.model_dir} was trained on {args.writer} with other lines than --panel {args.panel} "
+                         f"--pool {args.pool} (held out: {meta.get('held_out_from')}, pool {margs.get('pool')}); "
+                         "evaluate it with its own --pool, or without --panel")
+        source = "panel"
+    elif own:
+        held, train_ids, source = meta["held_out_line_ids"], (fs["train_line_ids"] if fs else None), "model"
+    else:
+        sys.exit(f"{args.model_dir} was not trained on {args.writer}: name its lines with --panel FILE --pool N")
+    # a model trained on all but its named held-out lines was fitted on every other recording it read: read
+    # the same ones (for BRUSH and every limited run that is lines only, without older datasets)
+    margs = (meta.get("args") or {}) if source == "model" else {}
+    opts = dict(fetch=not args.no_fetch, writer=args.writer, legacy=not margs.get("no_legacy", True),
+                lines_only=margs.get("lines_only", True),
+                calibration=meta.get("calibration", "letters"), line_size=meta.get("line_size", "blend"),
+                brush_cache=args.brush_cache)
+    if source == "model" and train_ids is None and meta.get("held_out_from") is None:
+        # trained without named lines: dataset.split held these out and the preparation saw every line
+        inks, report = load_corpus_inks(args.cache, base_stats, token, **opts)
+    else:
+        inks, report = load_corpus_inks(args.cache, base_stats, token, limit_ids=train_ids, held_out_ids=held, **opts)
+    real = [i for i in inks if i.kind == "line" and i.id in set(held)]
+    info = {"real_lines_from": source, "fit_lines": len(train_ids) if train_ids is not None else None}
+    return real, info, report
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model_dir")
     ap.add_argument("--out", default=None, help="folder for metrics.json and the sheets (default: <model_dir>/eval)")
@@ -118,14 +216,35 @@ def main():
     ap.add_argument("--writer", default=MAIN_WRITER)
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--no-fetch", action="store_true")
-    args = ap.parse_args()
+    ap.add_argument("--brush-cache", default=None, metavar="DIR",
+                    help="a cache of scripts/brush_prepare.py: --writer b<number> is that BRUSH writer")
+    ap.add_argument("--panel", default=None, metavar="FILE",
+                    help="with --pool N: compare with the panel's held-out lines of --writer, prepared fitted on the "
+                         "first N lines of its pool (for a model not trained on this writer, e.g. the base)")
+    ap.add_argument("--pool", type=int, default=None, metavar="N")
+    ap.add_argument("--no-real-sheet", action="store_true",
+                    help="leave out real_vs_model.png, the sheet with the writer's real lines and their texts "
+                         "(for output that leaves the machine: BRUSH lines may not, docs/SPEC.md 3.2)")
+    args = ap.parse_args(argv)
+    if args.brush_cache and not brush.is_writer(args.writer):
+        ap.error(f"--brush-cache reads BRUSH writers: give --writer b<number>, not {args.writer!r}")
+    if not args.brush_cache and brush.is_writer(args.writer):
+        ap.error(f"--writer {args.writer} is a BRUSH writer: give --brush-cache DIR")
+    if args.brush_cache and not brush.has_writer(args.brush_cache, args.writer):
+        ap.error(f"--brush-cache: {args.brush_cache} has no writer {args.writer}")
+    if (args.panel is None) != (args.pool is None):
+        ap.error("--panel and --pool go together")
+    if args.panel is not None:
+        try:
+            panel.lines(args.panel, args.writer, args.pool)
+        except (OSError, ValueError) as e:
+            ap.error(f"--panel: {e}")
     if args.threads:
         torch.set_num_threads(args.threads)
     out = args.out or os.path.join(args.model_dir, "eval")
     os.makedirs(out, exist_ok=True)
 
     syn = Synthesizer.load(args.model_dir)
-    xh_model = float(syn.meta["xh_model"])
     # tries=None: the app's retries (Synthesizer.write's default policy)
     write = lambda texts, seed, tries=1: [to_xh(i, xh_model) for i in syn.write(texts, bias=args.bias, seed=seed, tries=tries)]
 
@@ -133,20 +252,41 @@ def main():
     with open(os.path.join(args.base, "stats.json")) as f:
         base_stats = json.load(f)
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_ACCESS_TOKEN")
-    inks, _ = load_corpus_inks(args.cache, base_stats, token, fetch=not args.no_fetch, writer=args.writer,
-                               lines_only=True)
-    _, val = dataset.split(inks)
-    real = [i for i in val if i.kind == "line"]
-    # A run with another split (--no-legacy, --limit-lines) has trained on some of these lines; it records the
-    # lines it held out (meta held_out_line_ids), and only lines held out in both count.  Older models record
-    # none: all of them count, as before.
-    held = syn.meta.get("held_out_line_ids")
-    real_trained = 0
-    if held:                                   # (--train-all holds out nothing: then all of them, as before)
-        kept = [i for i in real if i.id in set(held)]
-        if kept:
-            real_trained, real = len(real) - len(kept), kept
-    real_all = [i for i in inks if i.kind == "line" and i.source in ("handwriting-fable",)] or real
+    chosen = {}
+    if args.brush_cache or args.panel or syn.meta.get("held_out_from"):
+        # named lines: another writer, a panel, or a model trained with named held-out lines (--held-out-ids,
+        # --panel) whose lines dataset.split below would not find
+        real, chosen, fit_report = named_real_lines(syn, args, base_stats, token)
+        real_trained = 0
+    else:
+        inks, _ = load_corpus_inks(args.cache, base_stats, token, fetch=not args.no_fetch, writer=args.writer,
+                                   lines_only=True)
+        _, val = dataset.split(inks)
+        real = [i for i in val if i.kind == "line"]
+        # A run with another split (--no-legacy, --limit-lines) has trained on some of these lines; it records the
+        # lines it held out (meta held_out_line_ids), and only lines held out in both count.  Older models record
+        # none: all of them count, as before.
+        held = syn.meta.get("held_out_line_ids")
+        real_trained = 0
+        if held:                                   # (--train-all holds out nothing: then all of them, as before)
+            kept = [i for i in real if i.id in set(held)]
+            if kept:
+                real_trained, real = len(real) - len(kept), kept
+    # generated ink -> the writer's x-heights.  A model that never saw the writer (the base, or a shared base of
+    # other writers, whose xh_model is a median over them) gets the one the preparation fitted on the writer's
+    # lines, as an adapter run on them would start with; so every model is measured at the same scale.
+    trained_on_writer = syn.meta.get("writer") == args.writer and bool(syn.meta.get("held_out_line_ids"))
+    in_mix = (syn.meta.get("mix") or {}).get("writers", {}).get(args.writer)
+    if in_mix:                             # a shared base that trained on this writer: the writer's own value, not the median
+        xh_model = float(in_mix["xh_model"])
+        chosen["xh_model_from"] = "mix"
+    elif "xh_model" in syn.meta and not (chosen and not trained_on_writer):
+        xh_model = float(syn.meta["xh_model"])
+    else:
+        xh_model = float(fit_report["xh_model"]) if chosen else float("nan")
+        chosen["xh_model_from"] = "fit"
+    if not np.isfinite(xh_model):
+        sys.exit(f"{args.model_dir} has no xh_model (an unadapted base?): give --panel FILE --pool N")
 
     norm = syn.charset.normalize
     groups = {"common": COMMON, "rare": RARE, "umlauts": UMLAUT_TEXTS, "prose": PROSE}
@@ -174,10 +314,9 @@ def main():
             shifts += [abs(level) for w, level in page.levelled_words(st) if len(w.text) >= 3]
         m["word_shift"] = float(np.mean(np.array(shifts) > 0.3))
         uml = [first[k] for k in in_group["umlauts"]]
-        m["dots"] = sum(min(count_dots(i, 1.0), expected_dots(i.text)) for i in uml) / sum(expected_dots(i.text) for i in uml)
+        m["dots"] = dot_rate(uml, UMLAUT_TEXTS)                    # counted on the texts as written (dot_rate)
         caps = write(caps_flat, 200 + seed)
-        m["dots_capital_umlauts"] = (sum(min(count_dots(i, 1.0), expected_dots(i.text)) for i in caps)
-                                     / sum(expected_dots(i.text) for i in caps))
+        m["dots_capital_umlauts"] = dot_rate(caps, CAPITAL_UMLAUTS)
         stops = [i for i in first if i.text.endswith(".")]
         m["final_stop"] = float(np.mean([dataset.has_final_period(i.copy(kind="line")) for i in stops]))
         best = write(flat, 100 + seed, tries=None)
@@ -206,15 +345,16 @@ def main():
     result = {"model": os.path.abspath(args.model_dir), "bias": args.bias, "seeds": len(seeds),
               "epoch": syn.meta.get("epoch"), "val_real": syn.meta.get("val_real"), "sd_shift": syn.meta.get("spread_fit", syn.meta.get("sd_shift")),
               "pieces": len(flat), "lines_only": syn.meta.get("lines_only"), "real_lines_compared": len(real),
-              "real_lines_left_out": real_trained}
+              "real_lines_left_out": real_trained, "writer": args.writer, **chosen}
     for k in keys:
         v = np.array([m[k] for m in per_seed])
         result[k] = round(float(v.mean()), 4)
         result[k + "_sd"] = round(float(v.std()), 4)
-    result["style"] = {k: (None if any(m["style"][k] is None for m in per_seed)
-                           else round(float(np.mean([m["style"][k] for m in per_seed])), 3)) for k in per_seed[0]["style"]}
+    result["style"], result["style_sd"] = style_summary(per_seed)
     with open(os.path.join(out, "metrics.json"), "w", encoding="utf-8") as f:
         json.dump(result, f, indent=1, ensure_ascii=False)
+    if not real_sheet_allowed(args):
+        sheets.pop("real_vs_model", None)
     for name, group in sheets.items():
         colors = None
         if name == "real_vs_model":

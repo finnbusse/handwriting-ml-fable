@@ -1,0 +1,7 @@
+{
+ "description": "Shared base: every BRUSH writer except the test panel's (158 of 170), plus the main writer of the capture app with the single-writer recipe. Writer names only (docs/SPEC.md 3.3).",
+ "groups": [
+  {"name": "brush", "writers": "brush-all-but-panel", "panel": "data/panels/brush12.json", "share": 0.7},
+  {"name": "finn", "writers": ["finn"], "share": 0.3}
+ ]
+}

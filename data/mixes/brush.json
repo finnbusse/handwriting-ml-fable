@@ -1,0 +1,6 @@
+{
+ "description": "Shared base B2: every BRUSH writer except the test panel's (158 of 170), nothing else. Compared with brush-finn.json (B3) it shows what the main writer's German lines add. Writer names only (docs/SPEC.md 3.3).",
+ "groups": [
+  {"name": "brush", "writers": "brush-all-but-panel", "panel": "data/panels/brush12.json", "share": 1.0}
+ ]
+}

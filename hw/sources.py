@@ -14,6 +14,8 @@ words-raw  jsonl, strokes -> points {x,y,t,p,...}                (Jan 2026)
 lines-sol  one json per line, strokes -> [{x,y,t,pressure,...}]  (Oct 2026)
 inktrace   jsonl bundles, digit strings, strokes -> points       (Sep 2026)
 hwline-v1  the format written by this project's own capture app (docs/schema)
+brush      other writers for research (BRUSH, non-commercial only; a local
+           cache, never on Hugging Face): hw/brush.py, load_all(brush_cache=)
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ import os
 
 import numpy as np
 
+from . import brush
 from .ink import Ink
 
 REPO_OWNER = "finnbusse"
@@ -203,12 +206,20 @@ LINE_SOURCES = ("handwriting-gpt6.1sol",) + CAPTURE_SOURCES   # whole lines (Oct
 
 def load_all(cache_dir: str, token: str | None = None, extra: dict | None = None,
              fetch: bool = True, writer: str | None = None, legacy: bool = True,
-             lines_only: bool = False) -> list[Ink]:
+             lines_only: bool = False, brush_cache: str | None = None) -> list[Ink]:
     """Load every known recording.  `extra` maps source name -> (repo, format).
     `writer` selects one writer of the capture app's recordings; the older
     datasets carry no writer and are included unless `legacy` is False.
     `lines_only` keeps the sources that hold whole written lines and leaves out
-    the early sets of single words and digit strings."""
+    the early sets of single words and digit strings.
+
+    With `brush_cache` (a cache built by scripts/brush_prepare.py) a writer
+    named b<number> is one of BRUSH's writers: only that writer's usable lines
+    are returned (hw/brush.py: load_writer -- no symbol drills, no lines whose
+    text the alphabet would change), nothing is fetched, and the older
+    datasets, which all belong to the main writer, never come in."""
+    if brush_cache and brush.is_writer(writer):
+        return brush.load_writer(brush_cache, writer)
     sources = {k: v for k, v in LEGACY_SOURCES.items()
                if (legacy or k in CAPTURE_SOURCES) and (not lines_only or k in LINE_SOURCES)}
     sources.update(extra or {})

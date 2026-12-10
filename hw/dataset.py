@@ -455,8 +455,30 @@ def split(inks: list[Ink], val_fraction: float = 0.08, val_lines: int | None = N
     return train, val
 
 
+def read_ids(path: str) -> list[str]:
+    """Ids from a list file: one per line, '#' starts a comment, blank lines
+    are skipped (data/selections, --limit-ids, --held-out-ids)."""
+    with open(path, encoding="utf-8") as f:
+        return [t for t in (line.split("#", 1)[0].strip() for line in f) if t]
+
+
+def check_held_out(inks: list[Ink], ids) -> set:
+    """The ids of an explicit held-out side, checked: every one has to be a
+    line among `inks` (a word or an unknown id stops the run, so that a typo
+    never quietly shrinks what a run is scored on)."""
+    held = set(ids)
+    lines = {i.id for i in inks if i.kind == "line"}
+    wrong = sorted(held - lines)
+    if not held or wrong:
+        raise ValueError("the held-out ids must be lines of the recordings; "
+                         + (f"not among the lines: {wrong[:10]}" + (" ..." if len(wrong) > 10 else "")
+                            if wrong else "none were given"))
+    return held
+
+
 def few_shot_lines(inks: list[Ink], n: int | None, order: str = "first", seed: int = 0,
-                   train_all: bool = False, ids: list[str] | None = None) -> tuple[list[str], set]:
+                   train_all: bool = False, ids: list[str] | None = None,
+                   held_out: set | None = None) -> tuple[list[str], set]:
     """Imitate a writer who has written only `n` lines: (ids of the n training
     lines, ids of everything held out).
 
@@ -467,8 +489,15 @@ def few_shot_lines(inks: list[Ink], n: int | None, order: str = "first", seed: i
     after n lines), "random" a random choice seeded by `seed`.  With `ids`
     exactly those lines are taken, in the order given (which sentences a
     writer should write is then the caller's choice); every one of them has
-    to be a line of the training side."""
-    train, val = split(inks, train_all=train_all)
+    to be a line of the training side.
+
+    `held_out` (ids, see check_held_out) replaces split(): exactly those lines
+    are held out and every other line is on the training side."""
+    if held_out is None:
+        train, val = split(inks, train_all=train_all)
+    else:
+        train = [i for i in inks if i.id not in held_out]
+        val = [i for i in inks if i.id in held_out]
     lines = [i for i in train if i.kind == "line"]
     if ids is not None:
         chosen = list(dict.fromkeys(ids))
@@ -542,6 +571,10 @@ class LineComposer:
             elif r < 0.08 + self.special_share:
                 pool = self.special
             else:
+                pool = self.letters
+            if not pool:
+                # without digit words, r < 0.08 lands in the branch above with an empty `special` (BRUSH's
+                # held-out lines have no digits); every case that drew from a filled pool stays as it was
                 pool = self.letters
             w = pool[int(rng.integers(len(pool)))]
             if parts and (n_pts + len(w) > self.max_points or n_chars + len(w.text) + 1 > self.max_chars):

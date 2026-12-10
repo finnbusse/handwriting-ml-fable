@@ -55,7 +55,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from . import dataset, lora, prep, sources
+from . import brush, dataset, lora, mix, panel, prep, sources
 from .base import ensure_base
 from .config import MAIN_WRITER
 from .charset import BASE_CHARSET, DEFAULT_CHARSET, EXTRA_CHARS, Charset
@@ -90,11 +90,13 @@ class Corpus:
                  max_points: int = dataset.MAX_POINTS, long_points: int = 1250, special_share: float = 0.3,
                  train_all: bool = False, window_chars: tuple[int, int] = WINDOW_CHARS,
                  augment: tuple[float, float] = (1.0, 1.0), dot_weight: float = 1.0,
-                 held_out: set | None = None):
+                 held_out: set | None = None, val_composed_n: int = 160):
         """`held_out` (ids) replaces dataset.split: those recordings are the
         held-out side, everything else is trained on.  A few-shot run passes
         the split of the full set (dataset.few_shot_lines) and then also
-        measures the word gaps on its training lines alone."""
+        measures the word gaps on its training lines alone.  `val_composed_n`:
+        how many held-out composed lines to make (a mix of many writers needs
+        only a few of each)."""
         self.charset, self.mu, self.std = charset, mu, std
         self.window_chars = window_chars
         self.augment, self.dot_weight = augment, dot_weight
@@ -129,7 +131,8 @@ class Corpus:
         self._queue: list[int] = []
         self.val_real = self._real(vl)
         self.val_lines = vl
-        self.val_composed = dataset.LineComposer(vw, gap_mean, gap_sd, max_points=max_points).fixed(160) if vw else []
+        self.val_composed = (dataset.LineComposer(vw, gap_mean, gap_sd, max_points=max_points).fixed(val_composed_n)
+                             if vw else [])
         self.counts = dict(train_words=len(tw), val_words=len(vw), train_lines=len(tl), val_lines=len(vl),
                            train_real_pieces=len(self.train_real), val_real_pieces=len(self.val_real))
 
@@ -211,13 +214,16 @@ class Corpus:
         return Ink(pts, text=" ".join(w.text for w in picked), id=f"{line.id}@{k}", source=line.source,
                    kind="line", meta={"line": line.id})
 
-    def epoch(self, n_items: int, real_share: float, max_repeat: int = 6):
+    def epoch(self, n_items: int, real_share: float, max_repeat: int = 6, n_real: int | None = None):
         """One epoch's worth of training lines: pieces of real lines and lines
         composed of single words.  Real lines are what the result should look
         like, so they get `real_share` of the epoch -- but no more than
         `max_repeat` draws per piece there is, so that a small set of lines is
-        not learnt by heart.  All lines are used equally often."""
-        n_real = min(round(n_items * real_share), max_repeat * len(self.train_real))
+        not learnt by heart.  All lines are used equally often.  `n_real`
+        (a mix, MixCorpus.epoch) gives the number of real items instead of
+        `real_share`: rounding 4 or 5 items per writer one by one would give
+        a whole group 76 % real items instead of 70 %."""
+        n_real = min(round(n_items * real_share) if n_real is None else n_real, max_repeat * len(self.train_real))
         real = []
         while len(real) < n_real and self.train_lines:
             if not self._queue:
@@ -321,15 +327,26 @@ def load_corpus_inks(cache: str, base_stats: dict, token: str | None, fetch: boo
                      extra_sources: dict | None = None, writer: str | None = None, legacy: bool = True,
                      lines_only: bool = False, calibration: str = "letters", line_size: str = "session",
                      limit_lines: int | None = None, limit_order: str = "first", seed: int = 0,
-                     train_all: bool = False, limit_ids: list[str] | None = None):
+                     train_all: bool = False, limit_ids: list[str] | None = None,
+                     held_out_ids: list[str] | None = None, brush_cache: str | None = None):
     """The writer's recordings, prepared.  With `limit_lines` or `limit_ids`
     (a few-shot run) only the chosen training lines and the held-out lines are
     kept, and the preparation is fitted on the chosen lines alone
     (dataset.calibrate: fit); the held-out side is that of the full set
-    (dataset.few_shot_lines) and goes into report["few_shot"]["held_out_ids"]."""
+    (dataset.few_shot_lines) and goes into report["few_shot"]["held_out_ids"].
+
+    `held_out_ids` replaces the split: exactly those lines are held out (see
+    load_with_held_out) and report["held_out_ids"] names them.  `brush_cache`
+    reads a BRUSH writer (b<number>) from that cache (sources.load_all)."""
     raw = sources.load_all(cache, token=token, fetch=fetch, extra=extra_sources, writer=writer, legacy=legacy,
-                           lines_only=lines_only)
+                           lines_only=lines_only, brush_cache=brush_cache)
     raw, excluded = dataset.apply_exclusions(raw, dataset.load_exclusions())
+    if held_out_ids is not None:
+        inks, report = load_with_held_out(raw, base_stats, cache, held_out_ids, calibration, line_size,
+                                          limit_lines, limit_order, seed, limit_ids)
+        report["excluded"] = excluded
+        report["data_snapshot"] = data_snapshot(raw)
+        return inks, report
     inks, report = dataset.calibrate_cached(raw, base_stats, cache, calibration=calibration, line_size=line_size)
     if limit_lines or limit_ids is not None:
         # the split is taken from the full set as a run without the limit prepares it, so that every n is
@@ -356,6 +373,49 @@ def load_corpus_inks(cache: str, base_stats: dict, token: str | None, fetch: boo
     return inks, report
 
 
+def load_with_held_out(raw: list[Ink], base_stats: dict, cache: str, held_out_ids, calibration: str,
+                       line_size: str, limit_lines: int | None, limit_order: str, seed: int,
+                       limit_ids: list[str] | None):
+    """Prepare `raw` with exactly the lines `held_out_ids` held out (--held-out-ids,
+    --panel).  Nothing measured on the writer may come from them, so the
+    preparation is always fitted on the training side only:
+
+      * no limit: every other recording trains and the fit is all of them;
+      * `limit_ids`: both sides are given; only those recordings are prepared,
+        so the run does not depend on which other recordings exist;
+      * `limit_lines`: the n lines are the first (or random) n of the lines
+        that survive a preparation fitted on everything but the held-out lines
+        (as a run without the limit sees its candidates), and are then
+        prepared again, fitted on the n alone.
+
+    A held-out line the preparation drops stops the run (every run of a writer
+    must be scored on the same lines); dropped training lines are recorded."""
+    held = dataset.check_held_out(raw, held_out_ids)
+    rest = {r.id for r in raw if r.id not in held}
+    train_ids = None
+    if limit_ids is not None:
+        train_ids, _ = dataset.few_shot_lines(raw, None, ids=limit_ids, held_out=held)
+        limit_lines, limit_order = len(train_ids), "ids"
+    elif limit_lines:
+        candidates, _ = dataset.calibrate_cached(raw, base_stats, cache, calibration=calibration,
+                                                 line_size=line_size, fit=rest)
+        train_ids, _ = dataset.few_shot_lines(candidates, limit_lines, limit_order, seed, held_out=held)
+    fit = rest if train_ids is None else set(train_ids)
+    keep = rest | held if train_ids is None else set(train_ids) | held
+    inks, report = dataset.calibrate_cached([r for r in raw if r.id in keep], base_stats, cache,
+                                            calibration=calibration, line_size=line_size, fit=fit)
+    have = {i.id for i in inks}
+    if held - have:
+        raise ValueError(f"the preparation fitted on the training lines drops held-out lines {sorted(held - have)}; "
+                         "the run would be scored on fewer lines than the others")
+    report = dict(report, held_out_ids=sorted(held), dropped_ids=sorted(keep - have))
+    if train_ids is not None:
+        report["few_shot"] = {"limit_lines": limit_lines, "limit_order": limit_order,
+                              "train_line_ids": [i for i in train_ids if i in have],
+                              "held_out_ids": sorted(held), "dropped_ids": sorted(keep - have)}
+    return inks, report
+
+
 def data_snapshot(raw: list[Ink]) -> dict:
     """Which recordings a run started from (after the exclusions): their
     number and a hash of their sorted ids.  Runs compare only when these
@@ -363,6 +423,218 @@ def data_snapshot(raw: list[Ink]) -> dict:
     also which lines count as the first n."""
     ids = sorted(r.id for r in raw)
     return {"recordings": len(ids), "ids_sha256": hashlib.sha256("\n".join(ids).encode()).hexdigest()}
+
+
+# ------------------------------------------------------------ many writers
+def prepare_writer(name: str, cache: str, base_stats: dict, token: str | None, fetch: bool, calibration: str,
+                   line_size: str, brush_cache: str | None = None, exclude_texts: set | frozenset = frozenset()):
+    """One writer of a mix, prepared on that writer's own lines as a single-writer
+    run with --lines-only --no-legacy and the held-out side named would be:
+
+      * the held-out side is what a single-writer run holds out
+        (dataset.split on the writer's full preparation: 8 %, at least 4, chosen by a
+        hash of the text, never a line with a rare character);
+      * the preparation he is trained on (letter sizes, resampling, xh_model)
+        is then fitted on the other lines only (dataset.calibrate fit=), so
+        nothing measured on a held-out line goes into training.
+
+    Nothing measured on one writer is applied to another.  Both preparations
+    are cached in `cache` (dataset.calibrate_cached).  Returns (inks, report,
+    held-out ids that survived the fitted preparation, raw recordings);
+    report["dropped_held_out"] lists held-out lines the fitted preparation
+    lost (they are then simply not scored; in a single-writer run with named
+    lines they would stop the run).  Lines whose text (mix.text_key) is in
+    `exclude_texts` (the test panel's held-out sentences, mix.panel_texts) are
+    left out before anything else; report["panel_texts_left_out"] counts them."""
+    raw = sources.load_all(cache, token=token, fetch=fetch, writer=name, legacy=False, lines_only=True,
+                           brush_cache=brush_cache)
+    raw, excluded = dataset.apply_exclusions(raw, dataset.load_exclusions())
+    n_raw = len(raw)
+    raw = [r for r in raw if mix.text_key(r.text) not in exclude_texts]
+    if not raw:
+        raise ValueError(f"writer {name}: no recordings")
+    full, _ = dataset.calibrate_cached(raw, base_stats, cache, calibration=calibration, line_size=line_size)
+    _, val = dataset.split(full)
+    held = {i.id for i in val if i.kind == "line"}
+    rest = {r.id for r in raw if r.id not in held}
+    inks, report = dataset.calibrate_cached(raw, base_stats, cache, calibration=calibration, line_size=line_size,
+                                            fit=rest)
+    have = {i.id for i in inks}
+    report = dict(report, excluded=excluded, data_snapshot=data_snapshot(raw),
+                  dropped_held_out=sorted(held - have), dropped_ids=sorted(rest - have),
+                  panel_texts_left_out=n_raw - len(raw))
+    return inks, report, held & have, raw
+
+
+def take_turns(lists: list[list], cap: int) -> list:
+    """Up to `cap` entries, taken from the lists in turn (the first of each,
+    then the second of each, ...), so that every list is represented."""
+    out, k = [], 0
+    while len(out) < cap and any(k < len(l) for l in lists):
+        for l in lists:
+            if k < len(l) and len(out) < cap:
+                out.append(l[k])
+        k += 1
+    return out
+
+
+class MixCorpus:
+    """Many writers at once: one Corpus per writer (the writer's own preparation,
+    own words for composed lines, own word gaps and xh_model), and an
+    epoch that draws its items from them.
+
+    Each group gets its share of the epoch's items (mix.allocate); within a
+    group the writers take turns in a shuffled order, so over the epochs each
+    writer gets the same number of items; a writer's items are then made by
+    that writer's Corpus.epoch (real pieces and composed lines in --real-share,
+    dot weight and special share), exactly as in a single-writer run.
+
+    `val_real` and `train_real` (used only for the sample pictures) hold the
+    capture-app writers' pieces only: BRUSH ink is never drawn into a run's
+    output (docs/SPEC.md 3.2).  validation_groups() gives what is scored."""
+
+    def __init__(self, groups: list[dict], corpora: dict, seed: int = 0):
+        self.groups, self.corpora = groups, corpora
+        self.rng = np.random.default_rng(seed)
+        self._turns = {g["name"]: [] for g in groups}
+        self.val_lines = [l for c in corpora.values() for l in c.val_lines]
+        shown = [w for w in corpora if not brush.is_writer(w)]
+        self.val_real = [p for w in shown for p in corpora[w].val_real]
+        self.train_real = [p for w in shown for p in corpora[w].train_real]
+        self.counts = {k: sum(c.counts[k] for c in corpora.values()) for k in next(iter(corpora.values())).counts}
+        self.counts["writers"] = len(corpora)
+        self.gap = (float(np.median([c.gap[0] for c in corpora.values()])),
+                    float(np.median([c.gap[1] for c in corpora.values()])))
+        self.last_real, self.last_by_group = 0, {}
+
+    def epoch(self, n_items: int, real_share: float, max_repeat: int = 6):
+        items, self.last_real, self.last_by_group = [], 0, {}
+        for g, n in zip(self.groups, mix.allocate(n_items, [g["share"] for g in self.groups])):
+            turns = collections.Counter()
+            queue = self._turns[g["name"]]
+            for _ in range(n):
+                if not queue:
+                    queue.extend(int(k) for k in self.rng.permutation(len(g["writers"])))
+                turns[g["writers"][queue.pop()]] += 1
+            # the group's real items as one number, spread over its writers by their items (largest remainders,
+            # in a shuffled order so that no writer always gets the odd one)
+            ws = [w for w in g["writers"] if turns[w]]
+            order = [ws[int(k)] for k in self.rng.permutation(len(ws))]
+            want = dict(zip(order, mix.allocate(round(n * real_share), [turns[w] / n for w in order]) if n else []))
+            real = 0
+            for w in g["writers"]:
+                if turns[w]:
+                    c = self.corpora[w]
+                    items += c.epoch(turns[w], real_share, max_repeat, n_real=min(want[w], turns[w]))
+                    real += c.last_real
+            self.last_real += real
+            self.last_by_group[g["name"]] = {"items": n, "real_items": real}
+        return items
+
+    def validation_groups(self) -> dict:
+        """group name -> (real pieces, composed lines), encoded by each
+        writer's own Corpus; at most the group's val_real_items and
+        val_composed_items, taken from its writers in turn."""
+        out = {}
+        for g in self.groups:
+            cs = [self.corpora[w] for w in g["writers"]]
+            real = take_turns([[(c, p) for p in c.val_real] for c in cs], g["val_real_items"])
+            comp = take_turns([[(c, p) for p in c.val_composed] for c in cs], g["val_composed_items"])
+            out[g["name"]] = ([c.encode(p, False) for c, p in real], [c.encode(p, False) for c, p in comp])
+        return out
+
+    def validation(self):
+        groups = self.validation_groups()
+        return [x for r, _ in groups.values() for x in r], [x for _, c in groups.values() for x in c]
+
+
+def load_mix(groups: list[dict], args, base_stats: dict, token: str | None, charset: Charset, mu, std,
+             exclude_texts: set | frozenset = frozenset()):
+    """Prepare every writer of the resolved mix (hw/mix.py: resolve) and build
+    the MixCorpus; lines saying one of `exclude_texts` (the test panels'
+    held-out sentences, mix.panel_texts) are left out of every writer.
+    Returns (corpus, report for meta.json, meta["mix"])."""
+    corpora, per_writer, raw_of = {}, {}, collections.defaultdict(list)
+    n_all, t0 = sum(len(g["writers"]) for g in groups), time.time()
+    excluded, sources_count = collections.Counter(), collections.Counter()
+    for g in groups:
+        n_val = math.ceil(g["val_composed_items"] / len(g["writers"])) if g["val_composed_items"] else 0
+        for w in g["writers"]:
+            inks, rep, held, raw = prepare_writer(w, args.cache, base_stats, token, not args.no_fetch,
+                                                  args.calibration, args.line_size, args.brush_cache,
+                                                  exclude_texts)
+            raw_of[g["name"]] += raw
+            if args.level_words:
+                inks = [dataset.level_words(i) if i.kind == "line" else i for i in inks]
+            special = g["special_share"]
+            if special is None:
+                special = 0.0 if brush.is_writer(w) else args.special_share
+            corpora[w] = Corpus(inks, rep, charset, mu, std, seed=args.seed + 7919 * len(corpora),
+                                special_share=special, window_chars=tuple(args.window_chars),
+                                max_points=args.max_points, augment=tuple(args.augment), dot_weight=args.dot_weight,
+                                held_out=held, val_composed_n=n_val)
+            excluded.update(rep["excluded"])
+            sources_count.update(rep["counts"])
+            per_writer[w] = {"group": g["name"], "xh_model": rep["xh_model"], "step_xh": rep["step_xh"],
+                             "tall_ratio": rep["tall_ratio"], "gap_xh": list(corpora[w].gap),
+                             "train_lines": corpora[w].counts["train_lines"],
+                             "val_lines": corpora[w].counts["val_lines"],
+                             "dropped_held_out": rep["dropped_held_out"], "dropped_ids": rep["dropped_ids"],
+                             "panel_texts_left_out": rep["panel_texts_left_out"]}
+            if len(corpora) % 10 == 0 or len(corpora) == n_all:
+                print(f"mix: {len(corpora)} of {n_all} writers prepared ({time.time() - t0:.0f}s)", flush=True)
+    corpus = MixCorpus(groups, corpora, seed=args.seed + 3)
+    med = lambda key, ws=None: float(np.median([per_writer[w][key] for w in (ws or per_writer)]))
+    # The base has no writer of its own.  For sampling from it (sheets, page layout, an evaluation on a writer
+    # it never saw needs the writer's own fit instead, scripts/evaluate.py) it gets the median over its
+    # writers: every writer counts once, whatever the share, so the value is that of a typical hand of the mix.
+    report = {"xh_model": med("xh_model"), "step_xh": med("step_xh"), "tall_ratio": med("tall_ratio"),
+              "counts": dict(sources_count), "excluded": dict(excluded),
+              "data_snapshot": data_snapshot([r for rs in raw_of.values() for r in rs])}
+    meta_mix = {"file": args.mix, "groups": [], "writers": per_writer,
+                "values_from": "median over the writers (each writer once)",
+                "panel_texts": len(exclude_texts),
+                "panel_texts_left_out": sum(v["panel_texts_left_out"] for v in per_writer.values()),
+                "seconds_to_prepare": round(time.time() - t0, 1)}
+    for g in groups:
+        cs = [corpora[w] for w in g["writers"]]
+        meta_mix["groups"].append({
+            "name": g["name"], "share": g["share"], "writers": g["writers"], "n_writers": len(g["writers"]),
+            "counts": {k: sum(c.counts[k] for c in cs) for k in cs[0].counts},
+            "data_snapshot": data_snapshot(raw_of[g["name"]]),
+            "xh_model_median": med("xh_model", g["writers"]),
+            "special_share": g["special_share"], "val_real_items": g["val_real_items"],
+            "val_composed_items": g["val_composed_items"]})
+    return corpus, report, meta_mix
+
+
+@torch.no_grad()
+def score_held_out(model, inks: list[Ink], report: dict, held: set, charset: Charset, mu, std,
+                   max_points: int = dataset.MAX_POINTS, level_words: bool = True, batch_size: int = 48) -> dict:
+    """Held-out likelihood of real lines under `model`, prepared as a training
+    run scores them: `inks` and `report` come from one preparation (e.g.
+    load_corpus_inks with the panel's lines, fitted on its pool lines), the
+    held-out lines are levelled (dataset.level_words) and cut into the same
+    pieces as Corpus.val_real, and encoded with that preparation's xh_model.
+    Every model scored on the same preparation is scored on the same points.
+
+    Returns nll (per point, nats, as trained: no spread correction),
+    nll_spread (the best of the spread corrections train.py tries), its
+    shift, and the number of pieces and points."""
+    if level_words:
+        inks = [dataset.level_words(i) if i.kind == "line" else i for i in inks]
+    c = Corpus(inks, report, charset, mu, std, max_points=max_points, held_out=set(held), val_composed_n=0)
+    items = [c.encode(p, False) for p in c.val_real]
+    shifts = [round(0.05 * k, 2) for k in range(-3, 11)]
+    model.eval()
+    total, n = np.zeros(len(shifts)), 0
+    for x, xl, tk, tl in batches(items, batch_size):
+        total += model.nll_spread(x, xl, tk, tl, shifts).sum(dim=1).numpy()
+        n += int(xl.sum())
+    v = total / max(n, 1)
+    k = int(np.argmin(v))
+    return {"nll": float(v[shifts.index(0.0)]), "nll_spread": float(v[k]), "spread": shifts[k],
+            "pieces": len(items), "points": n, "lines": len(c.val_lines)}
 
 
 def main(argv=None, hooks=None):
@@ -463,8 +735,87 @@ def main(argv=None, hooks=None):
                     help="instead of --limit-lines: train on exactly the lines whose ids this file lists (one per "
                          "line, # starts a comment; see data/selections), e.g. to compare which sentences a "
                          "writer should write.  Each has to be a line of the training side")
+    fs.add_argument("--held-out-ids", default=None, metavar="FILE",
+                    help="hold out exactly the lines this file lists (same format as --limit-ids) instead of "
+                         "dataset.split's choice; the preparation is then fitted on the training lines only.  With "
+                         "--limit-lines the n lines come from the rest, with --limit-ids both sides are given")
+    fs.add_argument("--panel", default=None, metavar="FILE",
+                    help="a test panel (data/panels/): with --pool N, short for --limit-ids <the first N lines of "
+                         "the pool of --writer> --held-out-ids <its held-out lines>")
+    fs.add_argument("--pool", type=int, default=None, metavar="N", help="how many lines of the panel's pool to train on")
+    fs.add_argument("--tune", type=int, default=0, metavar="K",
+                    help="with --panel: hold out the last K lines of the pool instead of the panel's held-out lines "
+                         "(N at most 100 - K), to choose a learning rate or a budget without looking at the test "
+                         "lines")
+    ob = ap.add_argument_group("other writers (BRUSH, non-commercial research only; docs/SPEC.md 3.2)")
+    ob.add_argument("--brush-cache", default=None, metavar="DIR",
+                    help="a cache of scripts/brush_prepare.py: --writer b<number> is then that BRUSH writer (lines "
+                         "only, no older datasets, nothing fetched)")
+    mx = ap.add_argument_group("a shared base of many writers (docs/SPEC.md 3.3)")
+    mx.add_argument("--mix", default=None, metavar="FILE",
+                    help="train on the groups of writers this file names (hw/mix.py; data/mixes/), each writer "
+                         "prepared on that writer's own lines; replaces --writer")
+    mx.add_argument("--allow-panel-writers", action="store_true",
+                    help="let a mix contain writers of a test panel (data/panels/): a base meant for testing "
+                         "adapters on those writers must never have seen them")
     args = ap.parse_args(argv)
-    limited = args.limit_lines is not None or args.limit_ids is not None
+    mix_groups = None
+    if args.mix:
+        if args.writer != MAIN_WRITER:
+            ap.error("--mix names its writers; leave out --writer")
+        given = [o for o, v in (("--panel", args.panel), ("--pool", args.pool), ("--limit-lines", args.limit_lines),
+                                ("--limit-ids", args.limit_ids), ("--held-out-ids", args.held_out_ids)) if v is not None]
+        if args.train_all:
+            given.append("--train-all")
+        if given:
+            ap.error(f"--mix holds out a fixed part of every writer itself; leave out {' '.join(given)}")
+        try:
+            spec = mix.load(args.mix)
+            mix_groups = mix.resolve(spec, args.brush_cache)
+            on_panel = mix.panel_writers(mix.panels_named(spec))
+        except (OSError, ValueError) as e:
+            ap.error(f"--mix: {e}")
+        bad = sorted({w for g in mix_groups for w in g["writers"] if w in on_panel}, key=lambda w: (len(w), w))
+        if bad and not args.allow_panel_writers:
+            ap.error(f"--mix: {', '.join(bad)} are writers of a test panel "
+                     f"({', '.join(sorted({on_panel[w] for w in bad}))}); a shared base must never train on the "
+                     "writers its adapters are tested on (--allow-panel-writers to do it anyway)")
+        # every writer is read as a single-writer run with --lines-only --no-legacy would be: recorded in meta args
+        args.lines_only = args.no_legacy = True
+    elif args.brush_cache:
+        if not brush.is_writer(args.writer):
+            ap.error(f"--brush-cache reads BRUSH writers: give --writer b<number>, not {args.writer!r}")
+        if not brush.has_writer(args.brush_cache, args.writer):
+            ap.error(f"--brush-cache: {args.brush_cache} has no writer {args.writer} (build the cache with "
+                     "scripts/brush_prepare.py)")
+        # BRUSH holds whole lines only, and the older datasets belong to the main writer: recorded in meta args
+        args.lines_only = args.no_legacy = True
+    elif brush.is_writer(args.writer):
+        ap.error(f"--writer {args.writer} is a BRUSH writer: give --brush-cache DIR")
+    if (args.panel is None) != (args.pool is None):
+        ap.error("--panel and --pool go together")
+    if args.tune and args.panel is None:
+        ap.error("--tune goes with --panel FILE --pool N")
+    if args.panel is not None:
+        if args.limit_lines is not None or args.limit_ids is not None or args.held_out_ids is not None:
+            ap.error("--panel --pool names both sides already; leave out --limit-lines, --limit-ids and --held-out-ids")
+        try:
+            panel_train, panel_held = panel.lines(args.panel, args.writer, args.pool, args.tune)
+        except (OSError, ValueError) as e:
+            ap.error(f"--panel: {e}")
+    held_out_ids = None
+    if args.held_out_ids is not None:
+        try:
+            held_out_ids = dataset.read_ids(args.held_out_ids)
+        except OSError as e:
+            ap.error(f"--held-out-ids: {e}")
+        if not held_out_ids:
+            ap.error(f"--held-out-ids: {args.held_out_ids} lists no ids")
+    if args.panel is not None:
+        held_out_ids = panel_held
+    if held_out_ids is not None and args.train_all:
+        ap.error("--train-all holds out nothing; it does not go with --held-out-ids or --panel")
+    limited = args.limit_lines is not None or args.limit_ids is not None or args.panel is not None
     if limited and not (args.lines_only and args.no_legacy):
         ap.error("--limit-lines and --limit-ids need --lines-only and --no-legacy (single words and older "
                  "datasets would be recordings outside the limit)")
@@ -475,12 +826,15 @@ def main(argv=None, hooks=None):
     limit_ids = None
     if args.limit_ids is not None:
         try:
-            with open(args.limit_ids, encoding="utf-8") as f:
-                limit_ids = [t for t in (line.split("#", 1)[0].strip() for line in f) if t]
+            limit_ids = dataset.read_ids(args.limit_ids)
         except OSError as e:
             ap.error(f"--limit-ids: {e}")
         if not limit_ids:
             ap.error(f"--limit-ids: {args.limit_ids} lists no ids")
+    if args.panel is not None:
+        limit_ids = panel_train
+    if limit_ids is not None and held_out_ids is not None and set(limit_ids) & set(held_out_ids):
+        ap.error(f"a held-out line may never be trained on: {sorted(set(limit_ids) & set(held_out_ids))[:10]}")
     if args.adapter != "none" and args.resume_from:
         ap.error("--resume-from does not continue adapter runs; start the run again")
     if args.resume_from and os.path.exists(os.path.join(args.resume_from, "last", "adapter.pt")):
@@ -516,25 +870,46 @@ def main(argv=None, hooks=None):
         best_src = os.path.join(args.resume_from, "best")
         if os.path.abspath(best_src) != os.path.abspath(os.path.join(args.out, "best")):
             shutil.copytree(best_src, os.path.join(args.out, "best"), dirs_exist_ok=True)
+            # last/ too: a run that is continued once more (scripts/experiment.py --resume) needs it even when
+            # this job ends before an epoch is finished
+            shutil.copytree(os.path.join(args.resume_from, "last"), os.path.join(args.out, "last"), dirs_exist_ok=True)
+            for name in ("train_state.json", "history.json"):
+                shutil.copyfile(os.path.join(args.resume_from, name), os.path.join(args.out, name))
     model, base_meta = build_model(os.path.join(args.resume_from, "last") if resumed else (args.init or args.base),
                                    charset)
     model.to(device)
     mu, std = base_meta["mu"], base_meta["std"]
 
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_ACCESS_TOKEN")
-    inks, report = load_corpus_inks(args.cache, base_stats, token, fetch=not args.no_fetch,
-                                    writer=args.writer, legacy=not args.no_legacy, lines_only=args.lines_only,
-                                    calibration=args.calibration, line_size=args.line_size,
-                                    limit_lines=args.limit_lines, limit_order=args.limit_order, seed=args.seed,
-                                    train_all=args.train_all, limit_ids=limit_ids)
-    few_shot = report.get("few_shot")
-    if args.level_words:
-        inks = [dataset.level_words(i) if i.kind == "line" else i for i in inks]
-    corpus = Corpus(inks, report, charset, mu, std, seed=args.seed, special_share=args.special_share,
-                    train_all=args.train_all, window_chars=tuple(args.window_chars), max_points=args.max_points,
-                    augment=tuple(args.augment), dot_weight=args.dot_weight,
-                    held_out=set(few_shot["held_out_ids"]) if few_shot else None)
-    val_real, val_comp = corpus.validation()
+    val_groups = None                        # a mix: group name -> (real, composed) held-out items
+    if mix_groups is not None:
+        # the test panels' held-out sentences are never trained on, whoever wrote them
+        held_texts = mix.panel_texts(sorted(set(on_panel.values())), args.brush_cache)
+        corpus, report, meta_mix = load_mix(mix_groups, args, base_stats, token, charset, mu, std, held_texts)
+        print(f"mix: {meta_mix['panel_texts_left_out']} lines left out that say one of the "
+              f"{len(held_texts)} held-out sentences of the test panels", flush=True)
+        few_shot = None
+        val_groups = corpus.validation_groups()
+        val_real = [x for r, _ in val_groups.values() for x in r]
+        val_comp = [x for _, c in val_groups.values() for x in c]
+    else:
+        inks, report = load_corpus_inks(args.cache, base_stats, token, fetch=not args.no_fetch,
+                                        writer=args.writer, legacy=not args.no_legacy, lines_only=args.lines_only,
+                                        calibration=args.calibration, line_size=args.line_size,
+                                        limit_lines=args.limit_lines, limit_order=args.limit_order, seed=args.seed,
+                                        train_all=args.train_all, limit_ids=limit_ids, held_out_ids=held_out_ids,
+                                        brush_cache=args.brush_cache)
+        few_shot = report.get("few_shot")
+        # the held-out side: given (--held-out-ids, --panel), that of the full set (a few-shot run), or
+        # dataset.split's
+        held_out = report.get("held_out_ids", few_shot["held_out_ids"] if few_shot else None)
+        if args.level_words:
+            inks = [dataset.level_words(i) if i.kind == "line" else i for i in inks]
+        corpus = Corpus(inks, report, charset, mu, std, seed=args.seed, special_share=args.special_share,
+                        train_all=args.train_all, window_chars=tuple(args.window_chars), max_points=args.max_points,
+                        augment=tuple(args.augment), dot_weight=args.dot_weight,
+                        held_out=set(held_out) if held_out is not None else None)
+        val_real, val_comp = corpus.validation()
     print("data:", json.dumps({**corpus.counts, "snapshot": report["data_snapshot"], "gap_xh": [round(g, 2) for g in corpus.gap],
                                "xh_model": round(report["xh_model"], 1), "step_xh": round(report["step_xh"], 4),
                                "calibration": args.calibration, "line_size": args.line_size,
@@ -551,6 +926,25 @@ def main(argv=None, hooks=None):
             # enough to trace a result back: every option, which recordings were there, which lines were held out
             "args": vars(args), "data_snapshot": report["data_snapshot"],
             "held_out_line_ids": sorted(i.id for i in corpus.val_lines)}
+    if mix_groups is not None:
+        # a base of many writers: xh_model, step_xh, gap_xh and tall_ratio above are medians over its writers
+        meta["writer"] = "mix"
+        meta["mix"] = meta_mix
+        print("mix:", json.dumps([{k: g[k] for k in ("name", "share", "n_writers", "counts")}
+                                  for g in meta_mix["groups"]]), flush=True)
+    if held_out_ids is not None:
+        # how the held-out side was chosen, for scripts/evaluate.py: with it the preparation is fitted on the
+        # training lines only (load_with_held_out), without it as dataset.split / few_shot_lines do
+        meta["held_out_from"] = ("panel-tune" if args.tune else "panel") if args.panel else "file"
+        meta["dropped_ids"] = report["dropped_ids"]              # training recordings the fitted preparation lost
+        print(f"held out: the {len(corpus.val_lines)} lines given ({meta['held_out_from']}); the preparation is "
+              f"fitted on the training side only, {len(report['dropped_ids'])} training recordings dropped", flush=True)
+    # The writers the starting point has already trained on (a shared base, a model of another writer): a run
+    # on top of it carries them on, so that it can never be scored on a panel writer the base saw
+    # (scripts/evaluate.py, scripts/panel_study.py refuse that).  A resumed run keeps what it had.
+    seen = panel.writers_seen(base_meta) if args.init and not resumed else set(base_meta.get("base_writers") or [])
+    if seen:
+        meta["base_writers"] = sorted(seen, key=lambda w: (len(w), w))
     if few_shot:
         meta["few_shot"] = {"limit_lines": few_shot["limit_lines"], "limit_order": few_shot["limit_order"],
                             "train_lines": len(few_shot["train_line_ids"]), "held_out_lines": len(corpus.val_lines),
@@ -630,8 +1024,14 @@ def main(argv=None, hooks=None):
             n += int(xl.sum())
         return total / max(n, 1)
 
+    by_group = {}                                # a mix: the last validation of every group
+
     def validate():
-        """(val_real, val_composed, shift) at the spread correction that suits the held-out real lines best."""
+        """(val_real, val_composed, shift) at the spread correction that suits the held-out real lines best.
+        A mix scores every group on its own items; the values used for the shift and the score are the
+        groups' values weighted by their shares (groups without held-out lines left out)."""
+        if val_groups is not None:
+            return validate_groups()
         r, c = evaluate_dev(val_real), evaluate_dev(val_comp)
         ref = c if np.isnan(r).all() else r
         if args.sd_shift is not None or np.isnan(ref).all():       # nothing held out, or the correction is given
@@ -639,6 +1039,26 @@ def main(argv=None, hooks=None):
             return float(r[k]), float(c[k]), float(args.sd_shift or 0.0)
         k = int(np.nanargmin(ref))
         return float(r[k]), float(c[k]), SHIFTS[k]
+
+    def validate_groups():
+        share = {g["name"]: g["share"] for g in mix_groups}
+        per = {name: (evaluate_dev(r), evaluate_dev(c)) for name, (r, c) in val_groups.items()}
+
+        def weighted(j):
+            have = [n for n in per if not np.isnan(per[n][j]).all()]
+            if not have:
+                return np.full(len(SHIFTS), np.nan)
+            return sum(share[n] * per[n][j] for n in have) / sum(share[n] for n in have)
+        r, c = weighted(0), weighted(1)
+        ref = c if np.isnan(r).all() else r
+        if args.sd_shift is not None or np.isnan(ref).all():
+            k = int(np.argmin([abs(v - (args.sd_shift or 0.0)) for v in SHIFTS]))
+        else:
+            k = int(np.nanargmin(ref))
+        by_group.clear()
+        by_group.update({n: {"val_real": float(v[0][k]), "val_composed": float(v[1][k]),
+                             "val_items": [len(val_groups[n][0]), len(val_groups[n][1])]} for n, v in per.items()})
+        return float(r[k]), float(c[k]), (SHIFTS[k] if args.sd_shift is None else float(args.sd_shift))
 
     ema = None                                   # name -> running average of that parameter
 
@@ -715,6 +1135,9 @@ def main(argv=None, hooks=None):
         print(f"epoch  0 | before training | val real {v_real:.4f} | val composed {v_comp:.4f} | spread {shift:+.2f}")
         history = [dict(epoch=0, val_real=v_real, val_composed=v_comp, score=score_of(v_real, v_comp),
                         sd_shift=shift)]
+        if val_groups is not None:
+            history[0]["groups"] = json.loads(json.dumps(by_group))
+            print("groups:", json.dumps({n: round(v["val_real"], 4) for n, v in by_group.items()}), flush=True)
         best, best_epoch, t0 = float("inf"), 0, time.time()
     n_updates = start * steps_per_epoch
     info = dict(out=args.out, epochs=args.epochs, counts=corpus.counts, history=history, sample=sampler)
@@ -770,6 +1193,9 @@ def main(argv=None, hooks=None):
         history.append(dict(epoch=epoch, train=run / pts, val_real=v_real, val_composed=v_comp, score=score,
                             sd_shift=shift, seconds=time.time() - t_ep, real_items=corpus.last_real,
                             grad_norm=float(np.median(norms)), clipped=float(np.mean(np.array(norms) > args.clip))))
+        if val_groups is not None:
+            history[-1]["groups"] = {n: dict(v, **corpus.last_by_group.get(n, {})) for n, v in by_group.items()}
+            print("groups:", json.dumps({n: round(v["val_real"], 4) for n, v in by_group.items()}), flush=True)
         print(f"epoch {epoch:2d} | train {run / pts:.4f} | val real {v_real:.4f} | val composed {v_comp:.4f}"
               f" | spread {shift:+.2f} | {time.time() - t_ep:.0f}s | lr {sched.get_last_lr()[0]:.1e}{flag}", flush=True)
         with open(os.path.join(args.out, "history.json"), "w") as f:
@@ -825,13 +1251,20 @@ def main(argv=None, hooks=None):
     return result
 
 
+def shown(pieces: list[Ink]) -> list[Ink]:
+    """The real pieces a picture may show: none of BRUSH (licence, docs/SPEC.md 3.2)."""
+    return [p for p in pieces if p.source != brush.SOURCE]
+
+
 @torch.no_grad()
 def sample_sheet(model, charset, mu, std, meta, corpus: Corpus, path: str, seed: int = 0):
-    """Generated lines next to real held-out lines of the writer."""
+    """Generated lines next to real held-out lines of the writer (never of a
+    BRUSH writer: neither the ink nor the texts may leave the machine,
+    docs/SPEC.md 3.2; then the sheet shows generated lines only)."""
     was_training = model.training
     dev = next(model.parameters()).device
     syn = Synthesizer(model.cpu(), charset, mu, std, meta)
-    real = corpus.val_real[:4]
+    real = shown(corpus.val_real)[:4]
     texts = SAMPLE_TEXTS + [r.text for r in real]
     gen = syn.write(texts, bias=0.8, seed=seed)
     scale = 1.0 / meta["xh_model"]
@@ -855,7 +1288,9 @@ def progress_sheet(model, charset, mu, std, meta, corpus: Corpus, path: str, n: 
     (black), each with the model's attempt at the same text below (blue)."""
     was_training = model.training
     dev = next(model.parameters()).device
-    real = corpus.val_real[:n] or corpus.train_real[:n]
+    real = shown(corpus.val_real)[:n] or shown(corpus.train_real)[:n]
+    if not real:                                 # a BRUSH writer: nothing that may be shown
+        return
     gen = Synthesizer(model.cpu(), charset, mu, std, meta).write([r.text for r in real], bias=0.8, seed=seed)
     inks, titles, colors = [], [], []
     for r, g in zip(real, gen):
