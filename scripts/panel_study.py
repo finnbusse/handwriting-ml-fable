@@ -599,6 +599,10 @@ def run(argv):
         ap.error("no cells to run")
     if len({c["name"] for c in cells}) != len(cells):
         ap.error("two cells have the same name")
+    # the pretrained base first: a fresh checkout (a GitHub runner) has none yet, and the cells on it are checked next
+    from hw.base import ensure_base
+
+    ensure_base(a.base)
     for c in cells:
         if not brush.has_writer(a.brush_cache, c["writer"]):
             ap.error(f"--brush-cache: {a.brush_cache} has no writer {c['writer']}")
@@ -610,9 +614,6 @@ def run(argv):
     import torch
 
     torch.set_num_threads(a.threads)
-    from hw.base import ensure_base
-
-    ensure_base(a.base)
     with open(os.path.join(a.base, "stats.json")) as f:
         base_stats = json.load(f)
     hub = {}

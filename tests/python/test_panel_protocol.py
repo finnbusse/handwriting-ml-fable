@@ -400,6 +400,25 @@ def test_a_cell_keeps_its_last_epoch_and_never_a_base_that_saw_the_writer(tmp_pa
 
 
 # ------------------------------------------------------------ workflows
+def test_the_pretrained_base_is_fetched_before_the_cells_are_checked(tmp_path, monkeypatch):
+    """A fresh checkout (a GitHub runner) has no artifacts/base yet: `run` has to fetch it before it checks that
+    every cell's base holds a model.pt, or no cell on the pretrained base can start there."""
+    import shutil
+    panel_study, argv, base = fake_cell_run(tmp_path, monkeypatch)
+    files = {f: (base / f).read_text() for f in os.listdir(base)}
+    shutil.rmtree(base)
+
+    def fetch(directory):
+        os.makedirs(directory, exist_ok=True)
+        for f, data in files.items():
+            with open(os.path.join(directory, f), "w") as fh:
+                fh.write(data)
+        return directory
+    monkeypatch.setattr("hw.base.ensure_base", fetch)
+    assert panel_study.main(argv + ["--only", "b12-b0-none-n20-s0"]) == 0
+    assert (base / "model.pt").exists()
+
+
 def test_workflow_token_only_where_it_is_needed_and_spec_fields_checked():
     yaml = pytest.importorskip("yaml")
     wf = yaml.safe_load(open(os.path.join(ROOT, ".github", "workflows", "panel.yml"), encoding="utf-8"))
