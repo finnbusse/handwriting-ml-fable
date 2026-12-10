@@ -81,21 +81,77 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(self.read(f"{e1['path']}/trained_on.json")["version"], e1["id"])
         self.assertEqual(len(self.hub.commits), 2)                                 # one commit per publish
 
-    def test_a_newer_version_can_leave_the_root_alone(self):
-        # a research model next to the default: listed, under a writer label of its own, the root untouched
+    def test_a_research_version_is_listed_apart_and_never_the_default(self):
+        main = model_folder(self.tmp, "main", sha="a" * 64)
+        e0 = models.publish(self.hub, main, writer="finn", created=datetime.datetime(2026, 11, 26, 11, 43, 0, tzinfo=UTC))
+        self.assertNotIn("research", e0)                                           # ordinary entries are as before
+        self.assertNotIn("research", self.read(models.INDEX))                      # and so is an index without any
+        research = model_folder(self.tmp, "research", sha="b" * 64)
+        e = models.publish(self.hub, research, writer="finn", note="LoRA", research=True,
+                           created=datetime.datetime(2026, 12, 10, 17, 21, 0, tzinfo=UTC))
+        self.assertIs(e["research"], True)
+        index = self.read(models.INDEX)
+        # newer, and yet not in "models": a reader that takes the newest entry there (an older app, the server)
+        # never meets it; the app lists "research" after the others
+        self.assertEqual([m["sha256"][0] for m in index["models"]], ["a"])
+        self.assertEqual([m["id"] for m in index["research"]], [e["id"]])
+        self.assertEqual(self.read("model.json")["sha256"], "a" * 64)              # the root is still the default
+        self.assertEqual(self.read("trained_on.json")["version"], e0["id"])
+        self.assertTrue(self.hub.exists(f"{e['path']}/model.bin"))
+        self.assertIs(self.read(f"{e['path']}/version.json")["research"], True)    # the flag survives a rebuild
+        rebuilt = models.rebuild_index(self.hub)
+        self.assertEqual(([m["sha256"][0] for m in rebuilt["models"]], [m["sha256"][0] for m in rebuilt["research"]]), (["a"], ["b"]))
+        # ordinary versions come and go as always
+        old = model_folder(self.tmp, "old", sha="c" * 64, date="2026-11-20T10:00:00+00:00")
+        models.add_version(self.hub, old)
+        new = model_folder(self.tmp, "new", sha="d" * 64)
+        models.publish(self.hub, new, writer="finn", created=datetime.datetime(2026, 12, 11, 9, 0, 0, tzinfo=UTC))
+        second = model_folder(self.tmp, "second", sha="f" * 64)
+        models.publish(self.hub, second, writer="finn", research=True, created=datetime.datetime(2026, 12, 12, 9, 0, 0, tzinfo=UTC))
+        index = self.read(models.INDEX)
+        self.assertEqual([m["sha256"][0] for m in index["models"]], ["d", "a", "c"])
+        self.assertEqual([m["sha256"][0] for m in index["research"]], ["f", "b"])  # newest first among themselves
+        self.assertEqual(self.read("model.json")["sha256"], "d" * 64)
+        # taking them out again: delete the folder, rebuild; without any the key is gone, the root untouched
+        shutil.rmtree(os.path.join(self.hub.root, e["path"]))
+        self.assertEqual([m["sha256"][0] for m in models.rebuild_index(self.hub)["research"]], ["f"])
+        shutil.rmtree(os.path.join(self.hub.root, self.read(models.INDEX)["research"][0]["path"]))
+        index = models.rebuild_index(self.hub)
+        self.assertNotIn("research", index)
+        self.assertEqual([m["sha256"][0] for m in index["models"]], ["d", "a", "c"])
+        self.assertEqual(self.read("model.json")["sha256"], "d" * 64)
+
+    def test_a_research_version_is_never_the_root_copy(self):
         main = model_folder(self.tmp, "main", sha="a" * 64)
         models.publish(self.hub, main, writer="finn", created=datetime.datetime(2026, 11, 26, 11, 43, 0, tzinfo=UTC))
         research = model_folder(self.tmp, "research", sha="b" * 64)
-        e = models.publish(self.hub, research, writer="finn-lora", note="LoRA", root=False,
+        with self.assertRaises(ValueError):
+            models.publish(self.hub, research, writer="finn", research=True, root=True,
                            created=datetime.datetime(2026, 12, 10, 17, 21, 0, tzinfo=UTC))
-        self.assertEqual(e["id"], "hw-rnn-model-finn-lora-20261210-172100")
-        index = self.read(models.INDEX)["models"]
-        self.assertEqual([m["writer"] for m in index], ["finn-lora", "finn"])      # newest first, as always
-        self.assertEqual(self.read("model.json")["sha256"], "a" * 64)              # the root is still the default
-        self.assertNotEqual(self.read("trained_on.json")["version"], e["id"])
-        self.assertTrue(self.hub.exists(f"{e['path']}/model.bin"))
-        # what the app calls "Neuestes" for the main writer: the newest entry of that writer
-        self.assertEqual(next(m for m in index if m["writer"] == "finn")["sha256"], "a" * 64)
+        self.assertEqual(len(self.hub.commits), 1)                                 # refused before anything was written
+        # an older model taken in as a research version
+        old = model_folder(self.tmp, "old", sha="c" * 64, date="2026-11-27T10:00:00+00:00")
+        e = models.add_version(self.hub, old, research=True)
+        index = self.read(models.INDEX)
+        self.assertEqual(([m["sha256"][0] for m in index["models"]], [m["id"] for m in index["research"]]), (["a"], [e["id"]]))
+        self.assertEqual(self.read("model.json")["sha256"], "a" * 64)
+
+    def test_an_id_that_exists_is_not_overwritten(self):
+        t = datetime.datetime(2026, 12, 2, 0, 0, 0, tzinfo=UTC)
+        models.publish(self.hub, model_folder(self.tmp, "a", sha="a" * 64), writer="finn", created=t)
+        for research in (False, True):
+            with self.assertRaises(FileExistsError):
+                models.publish(self.hub, model_folder(self.tmp, f"b{research}", sha="b" * 64), writer="finn", created=t, research=research)
+        self.assertEqual(self.read("model.json")["sha256"], "a" * 64)
+        self.assertEqual([m["sha256"][0] for m in self.read(models.INDEX)["models"]], ["a"])
+        self.assertEqual(len(self.hub.commits), 1)
+
+    def test_a_lone_research_version_is_not_the_root(self):
+        only = model_folder(self.tmp, "only", sha="e" * 64)
+        e = models.publish(self.hub, only, writer="finn", research=True, created=datetime.datetime(2026, 12, 10, 17, 21, 0, tzinfo=UTC))
+        index = self.read(models.INDEX)
+        self.assertEqual((index["models"], [m["id"] for m in index["research"]]), ([], [e["id"]]))
+        self.assertFalse(self.hub.exists("model.json"))
 
     def test_backfill_keeps_the_root_and_sorts(self):
         new = model_folder(self.tmp, "new", sha="c" * 64)
@@ -163,6 +219,14 @@ class ModelsTest(unittest.TestCase):
             mod.main(["--local", self.hub.root])
         self.assertIn("hw-rnn-model-finn-20261126-080000", buf.getvalue())
         self.assertIn("Test", buf.getvalue())
+        self.assertNotIn("[research]", buf.getvalue())
+        models.publish(self.hub, model_folder(self.tmp, "r", sha="b" * 64), writer="finn", note="LoRA", research=True,
+                       created=datetime.datetime(2026, 12, 10, 8, 0, 0, tzinfo=UTC))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod.main(["--local", self.hub.root])
+        lines = buf.getvalue().splitlines()
+        self.assertTrue(lines[-1].startswith("hw-rnn-model-finn-20261210-080000") and lines[-1].endswith("[research] LoRA"), lines[-1])
 
 
 if __name__ == "__main__":

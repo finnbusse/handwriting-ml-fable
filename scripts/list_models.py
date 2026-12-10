@@ -18,9 +18,10 @@ from hw import models, progress  # noqa: E402
 
 def table(index: dict) -> str:
     rows = [f"{'id':<38} {'created (UTC)':<20} {'lines':>5} {'rounds':>6} {'best':>4} {'score':>8}  note"]
-    for m in index.get("models", []):
+    for m in index.get("models", []) + index.get("research", []):
         rows.append(f"{m['id']:<38} {m.get('created', ''):<20} {m.get('lines') or '':>5} {m.get('rounds') or '':>6} "
-                    f"{m.get('best_round') or '':>4} {'' if m.get('score') is None else m['score']:>8}  {m.get('note') or ''}")
+                    f"{m.get('best_round') or '':>4} {'' if m.get('score') is None else m['score']:>8}  "
+                    f"{'[research] ' if m.get('research') else ''}{m.get('note') or ''}")
     if len(rows) == 1:
         rows.append("(no versions yet)")
     return "\n".join(rows)

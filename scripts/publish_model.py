@@ -5,8 +5,8 @@
 Uploads to the private model repo `<user>/handwriting-fable-model` on
 Hugging Face, as a new version `models/hw-rnn-model-<writer>-<YYYYMMDD>-<HHMMSS>/`
 (see hw/models.py: models/index.json lists every version) and, as the newest,
-also to the repo root (not with --keep-default: a research model that the app
-is to offer next to the default, e.g. `--writer finn-lora --keep-default`):
+also to the repo root (not with --research: a model that the app is to offer
+in its list without ever choosing it as the newest):
 
     model.json, model.bin      what the web app downloads after sign-in
     checkpoint/model.pt, …     the PyTorch checkpoint, so that a later training
@@ -94,10 +94,10 @@ def main():
     ap.add_argument("--message", default=None)
     ap.add_argument("--writer", default=None, help=f"whose hand it is (default: from the checkpoint, else {MAIN_WRITER})")
     ap.add_argument("--note", default=None, help="a short note shown with this version in the app")
-    ap.add_argument("--keep-default", action="store_true",
-                    help="add the version to the list only: the copy in the repo root stays as it is.  With a "
-                         "--writer label of its own (e.g. finn-lora) the app keeps choosing the main writer's "
-                         "newest model as \"Neuestes\" and offers this one as a further entry")
+    ap.add_argument("--research", action="store_true",
+                    help="a research version: listed apart from the others (hw/models.py), so the app offers it "
+                         "in its model list but never chooses it as \"Neuestes\", and the copy in the repo root "
+                         "stays as it is")
     args = ap.parse_args()
 
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_ACCESS_TOKEN")
@@ -108,11 +108,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         manifest, info = prepare(args.model_dir, tmp, args.image, args.marker)
         trained = manifest.get("trained", {})
-        message = args.message or f"Modell aktualisiert (Runde {trained.get('epoch', '?')})"
-        version = models.publish(hub, tmp, writer=writer, note=args.note, message=message,
-                                 root=False if args.keep_default else None)
+        message = args.message or (f"Forschungsmodell hinzugefügt (Runde {trained.get('epoch', '?')})" if args.research
+                                   else f"Modell aktualisiert (Runde {trained.get('epoch', '?')})")
+        version = models.publish(hub, tmp, writer=writer, note=args.note, message=message, research=args.research)
     print(json.dumps({"repo": hub.model_repo, "private": True, "version": version["id"], "bytes": info["bytes"],
-                      "default_kept": args.keep_default,
+                      "research": args.research,
                       "sha256": manifest["sha256"][:16], "trained": trained}, ensure_ascii=False))
 
 
