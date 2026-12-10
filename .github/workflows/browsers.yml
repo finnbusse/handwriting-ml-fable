@@ -1,0 +1,55 @@
+name: Browser-Prüfung (Schreiben in Firefox, WebKit und Chromium)
+
+# Läuft nur von Hand. Öffnet die App auf kostenlosen GitHub-Rechnern in Firefox (Windows und
+# Linux), WebKit (die Safari-Engine) und Chromium, lässt in beiden Schreib-Modi einen kurzen Text
+# schreiben und prüft, dass Tinte auf dem Blatt steht (tests/web/browser_check.cjs). Jeder Fall
+# gibt eine Zeile "DIAG {...}" aus: Fehlermeldungen und Zustand der App in diesem Browser.
+# Braucht das Repository-Secret HF_TOKEN nur zum Lesen des Modells; es werden keine Bilder
+# hochgeladen.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, browser: firefox }
+          - { os: ubuntu-latest, browser: firefox }
+          - { os: ubuntu-latest, browser: webkit }
+          - { os: windows-latest, browser: chromium }
+    name: ${{ matrix.browser }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Modell holen
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p tests/engine/fixtures
+          name=$(curl -sf -H "Authorization: Bearer $HF_TOKEN" https://huggingface.co/api/whoami-v2 | node -e "let s='';process.stdin.on('data',(d)=>{s+=d}).on('end',()=>console.log(JSON.parse(s).name))")
+          for f in model.json model.bin; do
+            curl -sfL -H "Authorization: Bearer $HF_TOKEN" -o "tests/engine/fixtures/$f" "https://huggingface.co/$name/handwriting-fable-model/resolve/main/$f"
+          done
+          ls -l tests/engine/fixtures
+      - name: Browser einrichten
+        run: |
+          npm install --no-save --no-package-lock playwright@1.63.0
+          npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Schreiben prüfen
+        env:
+          HW_BROWSER: ${{ matrix.browser }}
+          HW_NEED_MODEL: "1"
+        run: node tests/web/browser_check.cjs

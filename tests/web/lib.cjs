@@ -21,8 +21,12 @@ function summary() {
   return failed.length === 0;
 }
 
+/** The browser under test: Chromium, or with HW_BROWSER=firefox | webkit one of the others
+ *  (browser_check.cjs; the other test files drive the pen through Chromium's CDP). */
+const BROWSER = process.env.HW_BROWSER || 'chromium';
 async function launch() {
-  return pw.chromium.launch({ args: ['--disable-gpu'] });
+  if (!pw[BROWSER]) throw new Error(`HW_BROWSER: chromium, firefox or webkit, not ${BROWSER}`);
+  return pw[BROWSER].launch(BROWSER === 'chromium' ? { args: ['--disable-gpu'] } : {});
 }
 
 /**
@@ -64,7 +68,7 @@ async function newApp(browser, server, opts = {}) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  const cdp = await ctx.newCDPSession(page);
+  const cdp = BROWSER === 'chromium' ? await ctx.newCDPSession(page) : null;
   await page.goto(opts.url || server.url + (opts.hash || ''));
   await page.waitForFunction(() => window.__hwReady).then(() => page.evaluate(() => window.__hwReady));
   if (opts.writer) await setWriter(page, opts.writer);
@@ -185,4 +189,4 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 }
 
-module.exports = { setWriter, switchWriter, until, assert, launch, start, newApp, pen, glyph, canvasRect, settle, lines, schemaErrors, shot, check, summary, FAKE_TOKEN, FAKE_USER, SHOTS };
+module.exports = { BROWSER, setWriter, switchWriter, until, assert, launch, start, newApp, pen, glyph, canvasRect, settle, lines, schemaErrors, shot, check, summary, FAKE_TOKEN, FAKE_USER, SHOTS };
