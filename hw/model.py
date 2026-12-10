@@ -36,6 +36,29 @@ MIXTURES = 20
 # here but not as letters there.
 MIN_STEPS_PER_CHAR = 8
 
+# The window's three layers are read through exp().  A window component that
+# has moved past the end of the text adds exactly zero to the window, so the
+# loss holds none of its numbers in place, and training the layers below can
+# move them anywhere.  Once such a component takes a step of more than e^44
+# characters, (kappa - u) ** 2 leaves float32: the loss is as finite as before,
+# its gradient is not (0 * inf), and one optimiser step later every weight is
+# NaN.  The teacher-forced pass therefore caps what goes into exp() here.  A
+# healthy model stays far below the cap (largest value seen in any of the
+# three layers, in fine-tuning and adapter runs: about 5.4), so the cap returns
+# its input unchanged, bit for bit.  Sampling does not use it: there is no
+# gradient there, and the browser engines compute the plain formula.  At and
+# above the cap no gradient passes: the loss cannot pull such a value back,
+# and what is sampled then differs from what was scored (hw/train.py prints
+# a note when a layer gets there).
+WINDOW_LIMIT = 10.0
+# The mixture head has the same weak spot.  A component that gets no weight
+# for a point is held by nothing either, and once its log_sd is below about
+# -44, ((x - mu) / sd) ** 2 leaves float32: a finite loss whose gradient is
+# 0 * inf.  The likelihood therefore reads no log_sd below this floor, a
+# standard deviation of 2e-9 in units of the normalised pen offsets (healthy
+# runs go down to about -6.5).
+LOG_SD_FLOOR = -20.0
+
 
 class PeepholeLSTMCell(nn.Module):
     def __init__(self, input_size: int, hidden_size: int):
@@ -70,11 +93,15 @@ class SoftWindow(nn.Module):
         self.beta = nn.Linear(hidden_size, components)
         self.k = nn.Linear(hidden_size, components)
 
-    def forward(self, h: Tensor, kappa: Tensor, u: Tensor) -> tuple[Tensor, Tensor]:
-        """h (B,H), kappa (B,K), u (U,) -> phi (B,U), new kappa (B,K)."""
-        alpha = torch.exp(self.alpha(h)).unsqueeze(2)
-        beta = torch.exp(self.beta(h)).unsqueeze(2)
-        kappa = kappa + torch.exp(self.k(h))
+    def forward(self, h: Tensor, kappa: Tensor, u: Tensor, limit: float | None = None) -> tuple[Tensor, Tensor]:
+        """h (B,H), kappa (B,K), u (U,) -> phi (B,U), new kappa (B,K).  `limit`
+        caps what the three layers hand to exp() (see WINDOW_LIMIT)."""
+        a, b, k = self.alpha(h), self.beta(h), self.k(h)
+        if limit is not None:
+            a, b, k = a.clamp(max=limit), b.clamp(max=limit), k.clamp(max=limit)
+        alpha = torch.exp(a).unsqueeze(2)
+        beta = torch.exp(b).unsqueeze(2)
+        kappa = kappa + torch.exp(k)
         phi = (alpha * torch.exp(-beta * (kappa.unsqueeze(2) - u) ** 2)).sum(dim=1)
         return phi, kappa
 
@@ -112,15 +139,17 @@ class MixtureParams:
     eos_logit: Tensor
 
     def log_prob(self, target: Tensor) -> Tensor:
-        """Log-likelihood of target points (..., 3); returns shape (...)."""
+        """Log-likelihood of target points (..., 3); returns shape (...).  log_sd
+        counts as at least LOG_SD_FLOOR, which keeps the gradient finite."""
         x1 = target[..., 0:1]
         x2 = target[..., 1:2]
         eos = target[..., 2]
-        z1 = (x1 - self.mu1) * torch.exp(-self.log_sd1)
-        z2 = (x2 - self.mu2) * torch.exp(-self.log_sd2)
+        log_sd1, log_sd2 = self.log_sd1.clamp(min=LOG_SD_FLOOR), self.log_sd2.clamp(min=LOG_SD_FLOOR)
+        z1 = (x1 - self.mu1) * torch.exp(-log_sd1)
+        z2 = (x2 - self.mu2) * torch.exp(-log_sd2)
         one_m_rho2 = (1.0 - self.rho ** 2).clamp_min(1e-6)
         quad = (z1 ** 2 + z2 ** 2 - 2.0 * self.rho * z1 * z2) / (2.0 * one_m_rho2)
-        log_n = -quad - math.log(2.0 * math.pi) - self.log_sd1 - self.log_sd2 - 0.5 * torch.log(one_m_rho2)
+        log_n = -quad - math.log(2.0 * math.pi) - log_sd1 - log_sd2 - 0.5 * torch.log(one_m_rho2)
         log_mix = torch.logsumexp(F.log_softmax(self.pi_logit, dim=-1) + log_n, dim=-1)
         log_eos = -F.binary_cross_entropy_with_logits(self.eos_logit, eos, reduction="none")
         return log_mix + log_eos
@@ -147,12 +176,12 @@ class SynthesisNetwork(nn.Module):
         H = self.hidden_size
         return [z(H), z(H), z(H), z(H), z(H), z(H), z(self.window_components), z(self.alphabet_size)]
 
-    def step(self, x: Tensor, onehot: Tensor, u: Tensor, state: list[Tensor]):
+    def step(self, x: Tensor, onehot: Tensor, u: Tensor, state: list[Tensor], window_limit: float | None = None):
         """One time step.  x (B,3), onehot (B,U,V) with all-zero rows as padding.
         Returns concatenated hidden (B,3H), attention phi (B,U), new state."""
         h1, c1, h2, c2, h3, c3, kappa, w = state
         h1, c1 = self.lstm1(torch.cat([x, w], dim=1), h1, c1)
-        phi, kappa = self.window(h1, kappa, u)
+        phi, kappa = self.window(h1, kappa, u, window_limit)
         w = torch.bmm(phi.unsqueeze(1), onehot).squeeze(1)
         h2, c2 = self.lstm2(torch.cat([x, h1, w], dim=1), h2, c2)
         h3, c3 = self.lstm3(torch.cat([x, h2, w], dim=1), h3, c3)
@@ -170,6 +199,7 @@ class SynthesisNetwork(nn.Module):
         """Teacher-forced pass.  points (B,T,3) are the *targets*; inputs are the
         same sequence shifted right by one, unless `inputs` (B,T,3) gives what
         the network is to see before each target (see hw/train.py: jittered).
+        The window is capped at WINDOW_LIMIT, which keeps the gradient finite.
         Returns MixtureParams over (B,T)."""
         B, T, _ = points.shape
         onehot = self.onehot(tokens, text_len)
@@ -179,7 +209,7 @@ class SynthesisNetwork(nn.Module):
         state = self.initial_state(B, points.device)
         hs, phis = [], []
         for t in range(T):
-            h, phi, state = self.step(inputs[:, t], onehot, u, state)
+            h, phi, state = self.step(inputs[:, t], onehot, u, state, WINDOW_LIMIT)
             hs.append(h)
             if return_attention:
                 phis.append(phi)

@@ -106,6 +106,8 @@ def german_message(exc: BaseException) -> str:
         return "Dem Rechner ist der Speicher ausgegangen."
     if isinstance(exc, NoCheckpoint):
         return "Es gibt keinen Zwischenstand, an dem das Training weitergehen könnte."
+    if name == "TrainingStopped":                       # hw/train.py: no finite loss, gradient or score any more
+        return "Das Training hat keine gültigen Zahlen mehr geliefert und wurde angehalten."
     if isinstance(exc, (ConnectionError, TimeoutError)) or name in (
             "ConnectionError", "ConnectTimeout", "ReadTimeout", "Timeout", "ChunkedEncodingError"):
         return "Die Verbindung zu Hugging Face ist abgebrochen."

@@ -50,6 +50,7 @@ import os
 import pickle
 import shutil
 import time
+import warnings
 
 import numpy as np
 import torch
@@ -60,7 +61,7 @@ from .base import ensure_base
 from .config import MAIN_WRITER
 from .charset import BASE_CHARSET, DEFAULT_CHARSET, EXTRA_CHARS, Charset
 from .ink import Ink, contact_sheet
-from .model import SynthesisNetwork, extend_alphabet, load_state
+from .model import LOG_SD_FLOOR, WINDOW_LIMIT, SynthesisNetwork, extend_alphabet, load_state
 from .sampling import Synthesizer
 
 SAMPLE_TEXTS = [
@@ -83,6 +84,30 @@ SAMPLE_TEXTS = [
 # (55 % with 24 or more) did so in 1.5 %.  20-44 gives a median of 24
 # characters and 56 % with 24 or more.
 WINDOW_CHARS = (20, 44)
+# A training step whose loss or gradient is not a number is left out (see the loop in main).  This many
+# in a row mean that the weights themselves no longer give finite numbers, and the run stops.
+BAD_STEPS = 10
+
+
+class TrainingStopped(RuntimeError):
+    """The run gave no finite numbers any more and ended itself (an ordinary error for whoever called main)."""
+
+
+def keeps(score: float, best: float, no_score: bool) -> bool:
+    """Whether an epoch with this held-out score becomes the one to keep.  A run without held-out lines has
+    no score (NaN) and keeps its newest epoch; in every other run a score that is not a number says that
+    something broke, and such an epoch is never the one to keep."""
+    return score < best or (no_score and math.isnan(score))
+
+
+def larger(a: float | None, b: float) -> float:
+    """The larger of two values, where "not a number" wins (Python's max drops it, depending on the order)."""
+    return b if a is None or math.isnan(b) or b > a else a
+
+
+def smaller(a: float | None, b: float) -> float:
+    """The smaller of two values, where "not a number" wins."""
+    return b if a is None or math.isnan(b) or b < a else a
 
 
 class Corpus:
@@ -690,6 +715,10 @@ def main(argv=None, hooks=None):
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--lr-final", type=float, default=2e-5)
     ap.add_argument("--clip", type=float, default=5.0)
+    ap.add_argument("--step-log", action="store_true",
+                    help="write one line per training step to <out>/steps.jsonl (loss, gradient norm, sequence "
+                         "length, the window's largest values, the smallest log_sd): for looking into an "
+                         "unsteady run.  A continued run appends to the file")
     ap.add_argument("--new-char-boost", type=float, default=5.0,
                     help="learning-rate multiplier for the weights that read the newly added characters")
     ap.add_argument("--special-share", type=float, default=0.3,
@@ -1139,29 +1168,83 @@ def main(argv=None, hooks=None):
             history[0]["groups"] = json.loads(json.dumps(by_group))
             print("groups:", json.dumps({n: round(v["val_real"], 4) for n, v in by_group.items()}), flush=True)
         best, best_epoch, t0 = float("inf"), 0, time.time()
-    n_updates = start * steps_per_epoch
     info = dict(out=args.out, epochs=args.epochs, counts=corpus.counts, history=history, sample=sampler)
     stopped = bool(hooks and hooks.started(dict(info, epoch=start, best_epoch=best_epoch)))
+    no_score = math.isnan(history[0]["score"])               # nothing held out: see keeps()
+    # The largest values the window's three layers put out while training (before WINDOW_LIMIT) and the
+    # smallest log_sd of the mixture head (before LOG_SD_FLOOR): numbers the loss does not hold in place
+    # can drift without it noticing (hw/model.py), and this is where it shows.
+    peak_step, low_step, watching = {}, [None], [False]
+
+    def watch(name):
+        def hook(module, inputs, output):
+            if watching[0]:
+                peak_step[name] = larger(peak_step.get(name), float(output.detach().max()))
+        return hook
+
+    def watch_sd(module, inputs, output):
+        if watching[0]:
+            low_step[0] = smaller(low_step[0], float(output.detach().min()))
+    watches = [getattr(model.window, name).register_forward_hook(watch(name)) for name in ("alpha", "beta", "k")]
+    watches.append(model.mixture.sd.register_forward_hook(watch_sd))
+    step_log = open(os.path.join(args.out, "steps.jsonl"), "a") if args.step_log else None
+    step_no, bad_in_a_row = start * steps_per_epoch, 0
 
     for epoch in range(start + 1, args.epochs + 1):
         if stopped:
             break
         model.train()
         items = corpus.epoch(args.epoch_items, args.real_share)
-        run, pts, t_ep, norms = 0.0, 0, time.time(), []
+        run, pts, t_ep, norms, skipped, peak, low = 0.0, 0, time.time(), [], 0, {}, None
         for b in batches(items, args.batch, rng, weights=True):
             x, xl, tk, tl, w = to_dev(b)
             inputs, target = jittered(x, args.input_noise, noise_gen) if args.input_noise > 0 else (None, x)
             mask = (torch.arange(x.shape[1], device=device)[None, :] < xl[:, None]).float()
+            peak_step.clear()
+            low_step[0] = None
+            watching[0] = True
             per_point = -forward(target, tk, tl, inputs).log_prob(target) * mask
+            watching[0] = False
             nll = per_point.sum(dim=1)                       # what is reported: every point counts once
             loss = (per_point * w).sum() / xl.sum()
             opt.zero_grad(set_to_none=True)
             loss.backward()
             # the norm before clipping goes into history.json: an adapter's gradient is far smaller than that of
             # the whole network, so the same --clip acts on one and practically never on the other
-            norms.append(float(torch.nn.utils.clip_grad_norm_(
-                model.parameters() if adapter is None else trained().values(), args.clip)))
+            norm = float(torch.nn.utils.clip_grad_norm_(
+                model.parameters() if adapter is None else trained().values(), args.clip))
+            step_no += 1
+            loss_now = float(loss.detach())
+            for name, v in peak_step.items():
+                peak[name] = larger(peak.get(name), v)
+            if low_step[0] is not None:
+                low = smaller(low, low_step[0])
+            if step_log:
+                print(json.dumps(dict(step=step_no, epoch=epoch, loss=loss_now, grad_norm=norm, points=x.shape[1],
+                                      chars=tk.shape[1], window={n: round(v, 3) for n, v in peak_step.items()},
+                                      log_sd_low=None if low_step[0] is None else round(low_step[0], 3))),
+                      file=step_log, flush=True)
+            if not (math.isfinite(loss_now) and math.isfinite(norm)):
+                # One step with a loss or a gradient that is not a number would turn every weight into NaN
+                # (clipping spreads it over the whole gradient, Adam keeps it).  The step is left out: weights,
+                # optimiser and running average stay as they are, only the learning-rate curve moves on.
+                opt.zero_grad(set_to_none=True)
+                skipped += 1
+                bad_in_a_row += 1
+                print(f"step {step_no} (epoch {epoch}) left out: loss {loss_now}, gradient norm {norm}; "
+                      f"window {json.dumps({n: round(v, 1) for n, v in peak_step.items()})}, "
+                      f"lowest log_sd {low_step[0]}", flush=True)
+                if bad_in_a_row >= BAD_STEPS:
+                    kept = (f"The weights of the last complete epoch are in {args.out}/last."
+                            if len(history) > 1 else "No epoch was completed, so nothing was saved.")
+                    raise TrainingStopped(f"training stopped: {BAD_STEPS} steps in a row gave no finite loss or "
+                                          f"gradient. {kept}")
+                with warnings.catch_warnings():       # "scheduler before optimizer", if it is the run's first step
+                    warnings.simplefilter("ignore", UserWarning)
+                    sched.step()
+                continue
+            bad_in_a_row = 0
+            norms.append(norm)
             before = [W.detach()[rows].clone() for W, rows in boosted]
             opt.step()
             with torch.no_grad():
@@ -1169,8 +1252,8 @@ def main(argv=None, hooks=None):
                     W[rows] = b + args.new_char_boost * (W[rows] - b)
             sched.step()
             if ema is not None:
-                n_updates += 1
-                d = min(args.ema, (1 + n_updates) / (10 + n_updates))     # follows quickly at first
+                # follows quickly at first; counted in steps, left out or not, as a continued run counts them
+                d = min(args.ema, (1 + step_no) / (10 + step_no))
                 with torch.no_grad():
                     for n, p in trained().items():
                         ema[n].mul_(d).add_(p.detach(), alpha=1 - d)
@@ -1182,21 +1265,34 @@ def main(argv=None, hooks=None):
         flag = ""
         extra = {"epoch": epoch, "val_real": v_real, "val_composed": v_comp, "spread_fit": shift}
         with exported():
-            if score < best or math.isnan(score):          # without held-out lines the newest epoch is the one to keep
+            if keeps(score, best, no_score):
                 best, best_epoch, flag = (best if math.isnan(score) else score), epoch, " *"
                 save("best", extra)
             save("last", extra)
+        if math.isnan(score) and not no_score:
+            print(f"note: epoch {epoch} has no finite held-out score and is not kept as the best", flush=True)
+        over = {n: round(v, 1) for n, v in peak.items() if not v <= WINDOW_LIMIT}
+        if over:
+            print(f"note: epoch {epoch}: the window reached {json.dumps(over)} (limit {WINDOW_LIMIT:g}): a window "
+                  "component has run away; the limit keeps the numbers finite", flush=True)
+        if low is not None and not low >= LOG_SD_FLOOR:
+            print(f"note: epoch {epoch}: the mixture head's log_sd reached {low:.1f} (floor {LOG_SD_FLOOR:g}): a "
+                  "component has run away; the floor keeps the numbers finite", flush=True)
         if adapter is None:
             torch.save(model.state_dict(), os.path.join(args.out, "last", "raw.pt"))
         else:                                    # the adapter's own training values
             lora.save(adapter, os.path.join(args.out, "last", "raw.pt"))
-        history.append(dict(epoch=epoch, train=run / pts, val_real=v_real, val_composed=v_comp, score=score,
+        train_nll = run / pts if pts else float("nan")       # an epoch whose every step was left out
+        history.append(dict(epoch=epoch, train=train_nll, val_real=v_real, val_composed=v_comp, score=score,
                             sd_shift=shift, seconds=time.time() - t_ep, real_items=corpus.last_real,
-                            grad_norm=float(np.median(norms)), clipped=float(np.mean(np.array(norms) > args.clip))))
+                            grad_norm=float(np.median(norms)) if norms else float("nan"),
+                            clipped=float(np.mean(np.array(norms) > args.clip)) if norms else float("nan"),
+                            skipped_steps=skipped, window_peak={n: round(v, 3) for n, v in sorted(peak.items())},
+                            log_sd_low=None if low is None else round(low, 3)))
         if val_groups is not None:
             history[-1]["groups"] = {n: dict(v, **corpus.last_by_group.get(n, {})) for n, v in by_group.items()}
             print("groups:", json.dumps({n: round(v["val_real"], 4) for n, v in by_group.items()}), flush=True)
-        print(f"epoch {epoch:2d} | train {run / pts:.4f} | val real {v_real:.4f} | val composed {v_comp:.4f}"
+        print(f"epoch {epoch:2d} | train {train_nll:.4f} | val real {v_real:.4f} | val composed {v_comp:.4f}"
               f" | spread {shift:+.2f} | {time.time() - t_ep:.0f}s | lr {sched.get_last_lr()[0]:.1e}{flag}", flush=True)
         with open(os.path.join(args.out, "history.json"), "w") as f:
             json.dump(history, f, indent=1)
@@ -1216,12 +1312,19 @@ def main(argv=None, hooks=None):
         if args.max_minutes and (time.time() - t0) / 60 > args.max_minutes:
             print("time limit reached, stopping")
             break
+    for h in watches:
+        h.remove()
+    if step_log:
+        step_log.close()
     # A run that used its whole budget keeps its last epoch, whatever the held-out score says: the score
     # prefers an epoch near 12 of 20, but written samples of the last epoch are as steady and carry more dots,
     # and it has seen the rare characters most often.  (A run that was stopped or ran out of time keeps the
     # epoch with the best score.)
     last = history[-1]
-    if not stopped and last["epoch"] >= args.epochs and last["epoch"] != best_epoch:
+    if last["epoch"] > 0 and best_epoch == 0:
+        raise TrainingStopped("training gave no epoch with a finite held-out score, so there is none to keep")
+    if (not stopped and last["epoch"] >= args.epochs and last["epoch"] != best_epoch
+            and (no_score or math.isfinite(last["score"]))):
         shutil.copytree(os.path.join(args.out, "last"), os.path.join(args.out, "best"), dirs_exist_ok=True)
         raw = os.path.join(args.out, "best", "raw.pt")
         if os.path.exists(raw):
@@ -1304,4 +1407,7 @@ def progress_sheet(model, charset, mu, std, meta, corpus: Corpus, path: str, n: 
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except TrainingStopped as e:
+        raise SystemExit(str(e)) from None
