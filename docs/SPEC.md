@@ -1208,6 +1208,47 @@ only what is trained changes.
   steps and practically no adapter step. `history.json` logs per epoch the
   median norm before clipping (`grad_norm`) and the share of clipped steps
   (`clipped`).
+- **No step may turn the weights into NaN** (all runs, with or without an
+  adapter). Three adapter runs once did, after 3 to 5 good epochs. The
+  cause: a window component that has moved past the end of the text adds
+  exactly zero to the window, so the loss holds none of its numbers in
+  place. Training the layers below moves them (the base has one such
+  component that jumps 200 characters at the first step; an adapter run at
+  `--lr 4e-3` reached a step of e^31.7 characters), and once a step exceeds
+  e^44 characters, `(kappa - u) ** 2` leaves float32: the loss is as finite
+  as before, its gradient is `0 * inf`. Two things stand in the way:
+  - the teacher-forced pass (`SynthesisNetwork.forward`: training and
+    validation) caps what the window's three layers hand to `exp()` at
+    `model.WINDOW_LIMIT` = 10. Healthy runs stay far below it (largest
+    value in fine-tuning and adapter runs: about 5.4), where the cap returns
+    its input bit for bit. Sampling computes the plain formula, as the
+    browser engines do; without a gradient it stays finite up to e^88. At
+    and above the cap no gradient passes through it, so the loss cannot pull
+    such a value back, and what is sampled then differs from what was
+    scored.
+  - the mixture head has the same weak spot: a component that gets no
+    weight for a point is held by nothing, and with a `log_sd` below about
+    -44 the square of `(x - mu) / sd` leaves float32. The likelihood
+    (`MixtureParams.log_prob`) reads no `log_sd` below
+    `model.LOG_SD_FLOOR` = -20 (healthy runs: down to about -6.5).
+  - a training step whose loss or gradient norm is not finite is left out:
+    weights, optimiser state and running average stay as they are, only the
+    learning-rate curve moves on (`skipped_steps` per epoch in
+    `history.json`, one printed line per step). `train.BAD_STEPS` = 10 such
+    steps in a row end the run with `train.TrainingStopped`, an ordinary
+    error: `scripts/retrain.py` reports a failed run and stores the
+    checkpoint, the command line exits with the message. `last/` then holds
+    the last complete epoch, if there was one.
+  `history.json` → `window_peak` logs per epoch the largest value each of
+  the three layers put out in training, before the cap, and `log_sd_low`
+  the smallest `log_sd`, before the floor; a note is printed when one gets
+  there. A held-out score that is not a number is kept as the
+  best epoch only in a run without held-out lines (`train.keeps`); a run
+  with held-out lines in which no epoch has a finite score ends with the
+  same error, and its last epoch never replaces the best one unless its
+  score is finite. `--step-log` writes one line per training step to
+  `<out>/steps.jsonl` (loss, gradient norm, sequence length, the window's
+  values, the smallest `log_sd`): numbers only; a continued run appends.
 - Output: `best/` and `last/` as always, `model.pt` with the **merged**
   weights (everything that reads a model directory works unchanged), plus
   `adapter.pt` (`{"header", "tensors"}`, loads with `weights_only=True`).
