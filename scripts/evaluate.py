@@ -137,6 +137,15 @@ def main():
                                lines_only=True)
     _, val = dataset.split(inks)
     real = [i for i in val if i.kind == "line"]
+    # A run with another split (--no-legacy, --limit-lines) has trained on some of these lines; it records the
+    # lines it held out (meta held_out_line_ids), and only lines held out in both count.  Older models record
+    # none: all of them count, as before.
+    held = syn.meta.get("held_out_line_ids")
+    real_trained = 0
+    if held:                                   # (--train-all holds out nothing: then all of them, as before)
+        kept = [i for i in real if i.id in set(held)]
+        if kept:
+            real_trained, real = len(real) - len(kept), kept
     real_all = [i for i in inks if i.kind == "line" and i.source in ("handwriting-fable",)] or real
 
     norm = syn.charset.normalize
@@ -195,8 +204,9 @@ def main():
 
     keys = [k for k in per_seed[0] if k != "style"]
     result = {"model": os.path.abspath(args.model_dir), "bias": args.bias, "seeds": len(seeds),
-              "epoch": syn.meta.get("epoch"), "val_real": syn.meta.get("val_real"), "sd_shift": syn.meta.get("sd_shift"),
-              "pieces": len(flat), "lines_only": syn.meta.get("lines_only"), "real_lines_compared": len(real)}
+              "epoch": syn.meta.get("epoch"), "val_real": syn.meta.get("val_real"), "sd_shift": syn.meta.get("spread_fit", syn.meta.get("sd_shift")),
+              "pieces": len(flat), "lines_only": syn.meta.get("lines_only"), "real_lines_compared": len(real),
+              "real_lines_left_out": real_trained}
     for k in keys:
         v = np.array([m[k] for m in per_seed])
         result[k] = round(float(v.mean()), 4)

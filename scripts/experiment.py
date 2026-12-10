@@ -28,6 +28,7 @@ def main():
     ap.add_argument("name")
     ap.add_argument("--upload", action="store_true")
     ap.add_argument("--seeds", type=int, default=3)
+    ap.add_argument("--root", default=os.path.join("runs", "exp"), help="the run goes into <root>/<name>")
     ap.add_argument("--code-ref", default=None, help="train with hw/ as it was at this commit")
     ap.add_argument("--code-paths", nargs="+", default=["hw"],
                     help="take only these paths from --code-ref (e.g. hw/dataset.py: the old data preparation with "
@@ -36,7 +37,14 @@ def main():
     argv = sys.argv[1:]
     cut = argv.index("--") if "--" in argv else len(argv)
     args, extra = ap.parse_args(argv[:cut]), argv[cut + 1:]
-    out = os.path.join("runs", "exp", args.name)
+    out = os.path.join(args.root, args.name)
+    # the evaluation reads the same recordings as the training: hand on the data options given to hw.train
+    eval_data = []
+    for k, opt in enumerate(extra):
+        if opt == "--no-fetch":
+            eval_data.append(opt)
+        elif opt in ("--cache", "--base", "--writer") and k + 1 < len(extra):
+            eval_data += [opt, extra[k + 1]]
     env = dict(os.environ, PYTHONPATH=ROOT)
     threads = str(os.cpu_count() or 2)
     git = lambda *a: subprocess.run(["git", *a], check=True, cwd=ROOT)
@@ -60,7 +68,7 @@ def main():
 
     def evaluate(which, folder):
         subprocess.run([sys.executable, "scripts/evaluate.py", os.path.join(out, which), "--out", os.path.join(out, folder),
-                        "--seeds", str(args.seeds), "--threads", threads], check=True, env=env, cwd=ROOT)
+                        "--seeds", str(args.seeds), "--threads", threads] + eval_data, check=True, env=env, cwd=ROOT)
 
     evaluate("best", "eval")
     if os.path.exists(os.path.join(out, "last", "meta.json")) and epoch_of("last") != epoch_of("best"):
