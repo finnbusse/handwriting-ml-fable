@@ -26,7 +26,9 @@ const features = (page) => page.evaluate(async () => {
   const has = (f) => { try { return !!f(); } catch (e) { return `throws ${e && e.name}`; } };
   const moduleWorker = await new Promise((res) => {
     try {
-      const url = URL.createObjectURL(new Blob(['postMessage(1)'], { type: 'text/javascript' }));
+      // a line only a module can run: Firefox before 114 takes { type: 'module' } and then runs
+      // the script as a classic one, so a plain postMessage would answer there too
+      const url = URL.createObjectURL(new Blob(['export const x = 1; postMessage(x);'], { type: 'text/javascript' }));
       const w = new Worker(url, { type: 'module' });
       const t = setTimeout(() => res('no answer'), 3000);
       w.onmessage = () => { clearTimeout(t); w.terminate(); res(true); };
@@ -129,10 +131,22 @@ async function writes(browser, server, opts) {
       await page.reload();
       await page.waitForFunction(() => window.__hw && window.__hw.generate);
     }
+    if (opts.noStorage) {
+      // site data switched off: the app cannot keep a line and says so instead of starting
+      await page.waitForSelector('#v-nostore:not([hidden])', { timeout: 60000 });
+      diag.card = { text: (await page.textContent('#v-nostore h1')).trim() };
+      L.check(`${opts.name}: says that nothing can be stored here`, /nichts gespeichert/.test(diag.card.text), JSON.stringify(diag.card));
+      L.check(`${opts.name}: nothing else is shown`, await page.evaluate(() => [...document.querySelectorAll('.view')].every((v) => v.hidden || v.id === 'v-nostore')), '');
+      throw Object.assign(new Error('done'), { done: true });
+    }
     diag.features = await features(page);
-    if (opts.oldBrowser && diag.features.moduleWorker !== true) {
+    const lacks = typeof diag.features.moduleWorker === 'string' && diag.features.moduleWorker !== 'no answer';
+    if (lacks) {
       // no module workers: the engine cannot start, and the card says why (no retry offered).
+      // Only Firefox before 114, or the variant that switches them off, may lack them.
       // (Firefox from about 150 on has no switch for them any more: then it writes as usual.)
+      const fx = /Firefox\/(\d+)/.exec(diag.features.ua || '');
+      L.check(`${opts.name}: only a browser known for it lacks module workers`, !!opts.oldBrowser || (!!fx && +fx[1] < 114), `${diag.features.moduleWorker} | ${diag.features.ua}`);
       await page.waitForSelector('#gen-model[data-kind="old"]:not([hidden])', { timeout: 60000 });
       diag.card = { text: (await page.textContent('#gm-text')).trim(), retry: await page.isVisible('#gm-retry') };
       L.check(`${opts.name}: says the browser is too old, names what to do`, /zu alt/.test(diag.card.text) && /Firefox auf Version 114/.test(diag.card.text) && /Chrome oder Edge/.test(diag.card.text), JSON.stringify(diag.card));
@@ -201,7 +215,11 @@ async function writes(browser, server, opts) {
   diag.console = messages.slice(0, 30);
   diag.requestsFailed = failed.slice(0, 10);
   // (requests the mock does not answer are refused: each browser words that differently)
-  const real = diag.errors.filter((e) => !/Failed to load resource|ERR_|Cross-Origin Request Blocked|NS_ERROR_CONNECTION_REFUSED/.test(e));
+  // (and a browser without module workers reports each worker script it could not run)
+  const real = diag.errors.filter((e) => !/Failed to load resource|ERR_|Cross-Origin Request Blocked|NS_ERROR_CONNECTION_REFUSED/.test(e))
+    .filter((e) => !(diag.card && /SyntaxError|^Error$/.test(e.trim())))
+    // (and one whose storage is switched off refuses the test's own sign-in and the app's first look)
+    .filter((e) => !(opts.noStorage && /insecure|SecurityError|^Error$/i.test(e.trim())));
   L.check(`${opts.name}: no page errors`, real.length === 0, real.join(' | ').slice(0, 600));
   console.log(`DIAG ${JSON.stringify(diag)}`);
   if (app) {
@@ -217,10 +235,13 @@ const VARIANTS = [
   // (the engine cannot start without them: the case expects the card that says so)
   { name: 'no-module-workers', prefs: { 'dom.workers.modules.enabled': false }, oldBrowser: true },
   { name: 'no-offscreen-canvas', prefs: { 'gfx.offscreencanvas.enabled': false } },
-  { name: 'no-site-data', prefs: { 'network.cookie.cookieBehavior': 2 } },
+  // (nothing can be kept there: the case expects the screen that says so)
+  { name: 'no-site-data', prefs: { 'network.cookie.cookieBehavior': 2 }, noStorage: true },
   { name: 'no-wasm', prefs: { 'javascript.options.wasm': false } },
   { name: 'private-window', prefs: { 'browser.privatebrowsing.autostart': true } },
-  { name: 'no-service-workers', prefs: { 'dom.serviceWorkers.enabled': false } },
+  // (no variant with dom.serviceWorkers.enabled=false: Playwright's Firefox then does not answer
+  // for Hugging Face, so the sign-in never arrives and the app rightly asks for it.  A browser
+  // without service workers is the private window above.)
   { name: 'fingerprint-protection', prefs: { 'privacy.fingerprintingProtection': true, 'browser.contentblocking.category': 'strict' } },
   // a graphics card's way of drawing, forced (the runners have none and draw in software otherwise)
   { name: 'forced-gpu', prefs: { 'gfx.webrender.software': false, 'layers.acceleration.force-enabled': true, 'gfx.canvas.accelerated': true, 'gfx.canvas.accelerated.force-enabled': true, 'webgl.force-enabled': true } },
@@ -249,7 +270,7 @@ const VARIANTS = [
       for (const v of VARIANTS) {
         if (only.length && !only.includes(v.name)) continue;
         const b = await L.launch({ firefoxUserPrefs: v.prefs });
-        await writes(b, server, { name: v.name, oldBrowser: v.oldBrowser });
+        await writes(b, server, { name: v.name, oldBrowser: v.oldBrowser, noStorage: v.noStorage });
         await b.close().catch(() => {});
       }
     }

@@ -242,7 +242,9 @@ const CASES = {
     const app = await open(browser, server, faults([{ file: 'paint-worker.js', body: dying('hang') }], { paintAnswer: 1500 }));
     const { page } = app;
     await page.click('.gen-modes [data-mode="seite"]');
-    await page.fill('#pg-text', `${DOC}\n\n${DOC}`);
+    // (long enough that the pen has begun well before the last piece is written: with a
+    // short document every piece was once done by then, and there was nothing to stop)
+    await page.fill('#pg-text', [DOC, DOC, DOC, DOC].join('\n\n'));
     await page.click('#pg-write');
     await L.until(async () => (await pages(page)).log > 0, 120000, 50);
     await page.click('#pg-cancel');                          // Anhalten
