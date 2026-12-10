@@ -357,7 +357,8 @@ that the ink is drawn again at a lower resolution.
 
 The paint worker proves itself before any canvas is handed over (a canvas once
 handed over can never be drawn on by the page again): it answers a probe (its own
-small OffscreenCanvas, a 2d context, a drawing) within 3 s (+1 s grace), and until
+small OffscreenCanvas, a 2d context, a drawing) within 8 s (+1 s grace; 3 s was too
+short for a freshly started Firefox on a slow machine, seen once on a runner), and until
 then every call waits in order. No answer, an `error` or `messageerror` event or a
 "not ok" ends it: everything is drawn on the main thread. While it draws, the same
 events, a drawing step that throws inside the worker (caught there and reported) or

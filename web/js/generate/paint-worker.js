@@ -206,12 +206,16 @@ export function setPaintChoice(kind) {
 // Limits.  The probe is a module worker loading this file and render.js (in the HTTP cache:
 // the page has just loaded them) and drawing on an 8 x 8 canvas: answered 17-27 ms after the
 // worker was made while the app starts in Chromium, 34-101 ms with the page's CPU slowed 4-6x;
-// 3 s is 30 times the slowest, and until it answers nothing is drawn.  An answer (flush,
+// On a GitHub runner, Firefox 155 on Windows once took longer than 4 s for it in a freshly
+// started browser (1 of about 60 starts), and the page then drew here for the whole visit:
+// slower, for no reason.  So it waits 8 s: until the probe answers nothing is drawn, which at
+// the start is only the empty paper, and a worker that really never answers is rare (one that
+// cannot load or run reports an error at once).  An answer (flush,
 // verify) waits behind everything sent before it: a pen change on an A4 page took the worker
 // 115-150 ms here; with the three pages kept and the sheet, a device ten times slower stays
 // under 5 s.  Both get GRACE_MS more once they run out, for an answer that came in while the
 // page itself was busy.  Running out costs speed, not the writing: it is then drawn here.
-const PROBE_MS = 3000, ANSWER_MS = 5000, GRACE_MS = 1000;
+const PROBE_MS = 8000, ANSWER_MS = 5000, GRACE_MS = 1000;
 // The arrival check looks again after these waits before it decides: a frame may be late, and
 // Firefox 155 read a handed-over strip back blank once, for a single read between reads with
 // its ink (1 of 23 reads; the page had just stalled for 10 s with a second browser loading the
