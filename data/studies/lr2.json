@@ -1,0 +1,171 @@
+{
+ "study": "lr2",
+ "panel": "data/panels/brush12.json",
+ "cells": [
+  {
+   "writer": "b119",
+   "base": "artifacts/base",
+   "base_tag": "b0",
+   "method": "full",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "360"
+   ],
+   "lr": 0.0002,
+   "tune": 10,
+   "name": "b119-b0-full-lr0.0002-n20-s0-t10"
+  },
+  {
+   "writer": "b119",
+   "base": "artifacts/base",
+   "base_tag": "b0",
+   "method": "full",
+   "pool": 90,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "1620"
+   ],
+   "lr": 0.0002,
+   "tune": 10,
+   "name": "b119-b0-full-lr0.0002-n90-s0-t10"
+  },
+  {
+   "writer": "b119",
+   "base": "artifacts/base",
+   "base_tag": "b0",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "360"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "tune": 10,
+   "name": "b119-b0-lora16-lr0.002-n20-s0-t10"
+  },
+  {
+   "writer": "b119",
+   "base": "artifacts/base",
+   "base_tag": "b0",
+   "method": "lora",
+   "pool": 90,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "1620"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "tune": 10,
+   "name": "b119-b0-lora16-lr0.002-n90-s0-t10"
+  },
+  {
+   "writer": "b113",
+   "base": "artifacts/base",
+   "base_tag": "b0",
+   "method": "full",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "360"
+   ],
+   "lr": 0.0002,
+   "tune": 10,
+   "name": "b113-b0-full-lr0.0002-n20-s0-t10"
+  },
+  {
+   "writer": "b113",
+   "base": "artifacts/base",
+   "base_tag": "b0",
+   "method": "full",
+   "pool": 90,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "1620"
+   ],
+   "lr": 0.0002,
+   "tune": 10,
+   "name": "b113-b0-full-lr0.0002-n90-s0-t10"
+  },
+  {
+   "writer": "b113",
+   "base": "artifacts/base",
+   "base_tag": "b0",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "360"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "tune": 10,
+   "name": "b113-b0-lora16-lr0.002-n20-s0-t10"
+  },
+  {
+   "writer": "b113",
+   "base": "artifacts/base",
+   "base_tag": "b0",
+   "method": "lora",
+   "pool": 90,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "1620"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "tune": 10,
+   "name": "b113-b0-lora16-lr0.002-n90-s0-t10"
+  }
+ ],
+ "shards": [
+  [
+   "b113-b0-full-lr0.0002-n90-s0-t10",
+   "b119-b0-full-lr0.0002-n90-s0-t10",
+   "b113-b0-full-lr0.0002-n20-s0-t10",
+   "b119-b0-full-lr0.0002-n20-s0-t10"
+  ],
+  [
+   "b113-b0-lora16-lr0.002-n90-s0-t10",
+   "b119-b0-lora16-lr0.002-n90-s0-t10",
+   "b113-b0-lora16-lr0.002-n20-s0-t10",
+   "b119-b0-lora16-lr0.002-n20-s0-t10"
+  ]
+ ],
+ "shard_minutes": [
+  110.9,
+  110.9
+ ],
+ "cost_model": {
+  "epoch_960_min": 4.4,
+  "eval_seed_min": 1.2,
+  "cell_fixed_min": 0.5,
+  "eval_seeds": 2,
+  "note": "2 threads of the development machine (docs/SPEC.md 3.4); a runner was not measured"
+ }
+}
