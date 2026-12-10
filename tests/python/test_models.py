@@ -81,6 +81,22 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(self.read(f"{e1['path']}/trained_on.json")["version"], e1["id"])
         self.assertEqual(len(self.hub.commits), 2)                                 # one commit per publish
 
+    def test_a_newer_version_can_leave_the_root_alone(self):
+        # a research model next to the default: listed, under a writer label of its own, the root untouched
+        main = model_folder(self.tmp, "main", sha="a" * 64)
+        models.publish(self.hub, main, writer="finn", created=datetime.datetime(2026, 11, 26, 11, 43, 0, tzinfo=UTC))
+        research = model_folder(self.tmp, "research", sha="b" * 64)
+        e = models.publish(self.hub, research, writer="finn-lora", note="LoRA", root=False,
+                           created=datetime.datetime(2026, 12, 10, 17, 21, 0, tzinfo=UTC))
+        self.assertEqual(e["id"], "hw-rnn-model-finn-lora-20261210-172100")
+        index = self.read(models.INDEX)["models"]
+        self.assertEqual([m["writer"] for m in index], ["finn-lora", "finn"])      # newest first, as always
+        self.assertEqual(self.read("model.json")["sha256"], "a" * 64)              # the root is still the default
+        self.assertNotEqual(self.read("trained_on.json")["version"], e["id"])
+        self.assertTrue(self.hub.exists(f"{e['path']}/model.bin"))
+        # what the app calls "Neuestes" for the main writer: the newest entry of that writer
+        self.assertEqual(next(m for m in index if m["writer"] == "finn")["sha256"], "a" * 64)
+
     def test_backfill_keeps_the_root_and_sorts(self):
         new = model_folder(self.tmp, "new", sha="c" * 64)
         models.publish(self.hub, new, writer="finn", created=datetime.datetime(2026, 11, 26, 9, 0, 0, tzinfo=UTC))

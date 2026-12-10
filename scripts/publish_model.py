@@ -5,7 +5,8 @@
 Uploads to the private model repo `<user>/handwriting-fable-model` on
 Hugging Face, as a new version `models/hw-rnn-model-<writer>-<YYYYMMDD>-<HHMMSS>/`
 (see hw/models.py: models/index.json lists every version) and, as the newest,
-also to the repo root:
+also to the repo root (not with --keep-default: a research model that the app
+is to offer next to the default, e.g. `--writer finn-lora --keep-default`):
 
     model.json, model.bin      what the web app downloads after sign-in
     checkpoint/model.pt, …     the PyTorch checkpoint, so that a later training
@@ -93,6 +94,10 @@ def main():
     ap.add_argument("--message", default=None)
     ap.add_argument("--writer", default=None, help=f"whose hand it is (default: from the checkpoint, else {MAIN_WRITER})")
     ap.add_argument("--note", default=None, help="a short note shown with this version in the app")
+    ap.add_argument("--keep-default", action="store_true",
+                    help="add the version to the list only: the copy in the repo root stays as it is.  With a "
+                         "--writer label of its own (e.g. finn-lora) the app keeps choosing the main writer's "
+                         "newest model as \"Neuestes\" and offers this one as a further entry")
     args = ap.parse_args()
 
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_ACCESS_TOKEN")
@@ -104,8 +109,10 @@ def main():
         manifest, info = prepare(args.model_dir, tmp, args.image, args.marker)
         trained = manifest.get("trained", {})
         message = args.message or f"Modell aktualisiert (Runde {trained.get('epoch', '?')})"
-        version = models.publish(hub, tmp, writer=writer, note=args.note, message=message)
+        version = models.publish(hub, tmp, writer=writer, note=args.note, message=message,
+                                 root=False if args.keep_default else None)
     print(json.dumps({"repo": hub.model_repo, "private": True, "version": version["id"], "bytes": info["bytes"],
+                      "default_kept": args.keep_default,
                       "sha256": manifest["sha256"][:16], "trained": trained}, ensure_ascii=False))
 
 
