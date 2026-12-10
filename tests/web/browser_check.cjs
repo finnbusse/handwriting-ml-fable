@@ -177,11 +177,20 @@ async function writes(browser, server, opts) {
     diag.sheet = { ...(s || await sheetState(page)), ink: await withLimit(again(() => sheetInk(page), (v) => v.n > 300), 20000, 'sheet ink').catch((e) => String(e.message)), texts: await texts(page) };
     L.check(`${opts.name}: Zettel writes the text`, diag.sheet.phase === 'idle' && diag.sheet.words > 0, JSON.stringify(diag.sheet));
     L.check(`${opts.name}: Zettel has ink on the sheet`, diag.sheet.ink && diag.sheet.ink.n > 300, JSON.stringify(diag.sheet.ink));
-    const seen = await onScreen(page, '#gen-paper');
-    diag.sheet.screen = { before: blank, after: seen };
+    // A frame of the worker reaches the screen a moment after it is drawn, and this look comes
+    // right after the last stroke: it can still see the blank sheet (Firefox 155 on Linux at
+    // 150 %: 1 of about 75 starts, the ink was there on the next look).  Late is noted in
+    // lateMs; a sheet still blank after 3 s fails.
+    let seen = await onScreen(page, '#gen-paper'), lateMs = 0;
+    for (const t0 = Date.now(); !(seen.dark - blank.dark > 200) && Date.now() - t0 < 3000;) {
+      await page.waitForTimeout(300);
+      seen = await onScreen(page, '#gen-paper');
+      lateMs = Date.now() - t0;
+    }
+    diag.sheet.screen = { before: blank, after: seen, lateMs };
     if (!(seen.dark - blank.dark > 200)) {
-      // Blank on the screen though it is written: is it only late, and does a new display of
-      // the canvases bring it?  (what the canvases are, for the record)
+      // Blank on the screen for good though it is written: does a new display of the
+      // canvases bring it?  (what the canvases are, for the record)
       const canvases = () => page.evaluate(() => [...document.querySelectorAll('#gen-paper canvas')].map((c) => { const r = c.getBoundingClientRect(); return [c.width, c.height, Math.round(r.width), Math.round(r.height), Math.round(r.top)]; }));
       const more = { canvases: await canvases() };
       await page.waitForTimeout(1500);
