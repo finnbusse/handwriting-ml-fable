@@ -12,6 +12,9 @@ on:
         required: true
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   variant:
     runs-on: ubuntu-latest
@@ -22,7 +25,6 @@ jobs:
         run: ${{ fromJson(inputs.runs) }}
     name: ${{ matrix.run.name }}
     env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
       PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
@@ -36,4 +38,15 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
       - name: Trainieren, messen, ablegen
-        run: python scripts/experiment.py "${{ matrix.run.name }}" --upload ${{ matrix.run.opts }} -- ${{ matrix.run.args }}
+        # Name und Optionen nur über Umgebungsvariablen, in Python mit shlex zerlegt: nie als Text in den Befehl.
+        # Den Schlüssel sieht nur dieser Schritt, nicht die Installation davor.
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          RUN_NAME: ${{ matrix.run.name }}
+          RUN_OPTS: ${{ matrix.run.opts }}
+          RUN_ARGS: ${{ matrix.run.args }}
+        run: |
+          OPTS=$(python3 -c 'import os, shlex; print(" ".join(shlex.quote(a) for a in shlex.split(os.environ.get("RUN_OPTS", ""))))')
+          ARGS=$(python3 -c 'import os, shlex; print(" ".join(shlex.quote(a) for a in shlex.split(os.environ.get("RUN_ARGS", ""))))')
+          eval "set -- $OPTS -- $ARGS"
+          python scripts/experiment.py "$RUN_NAME" --upload "$@"

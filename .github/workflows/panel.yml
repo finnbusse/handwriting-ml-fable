@@ -1,0 +1,186 @@
+name: Fremde Handschriften (Panel-Studie und gemeinsames Basismodell)
+
+# Läuft nur von Hand (kein Zeitplan). Forschung mit BRUSH (nur nicht-kommerzielle Forschung,
+# docs/SPEC.md 3.2-3.4):
+#   mode "cells": Studienzellen (Schreiber x Basis x Methode x N) mit scripts/panel_study.py, je Shard ein
+#                 Rechner; Ergebnisse (Zahlen, Adapter, nur generierte Tinte) im privaten Modell-Repo unter
+#                 experiments/<study>/<zelle>/. Schon vorhandene Zellen werden übersprungen.
+#   mode "base":  ein gemeinsames Basismodell aus vielen Schreibern (python -m hw.train --mix ...) über
+#                 scripts/experiment.py, abgelegt unter experiments/<study>/; mit "resume": true setzt ein
+#                 zweiter Lauf den gespeicherten Stand fort.
+#
+# BRUSH wird auf jedem Rechner neu geladen (566 MB, Prüfsumme) und außerhalb des Checkouts umgewandelt.
+# Absichtlich KEIN actions/cache: Caches eines öffentlichen Repos sind für Workflows aus Pull Requests
+# (auch aus Forks) lesbar, BRUSH darf aber nicht weitergegeben werden. Es werden keine GitHub-Artefakte
+# hochgeladen; die Logs zeigen nur Schreibernummern, Zeilenzahlen und Messwerte.
+#
+# spec (JSON), mode "cells":
+#   {"plan": "data/studies/s1.json", "shards": [0, 1, 2]}   Shards eines Plans (panel_study.py plan) im Repo
+#   {"plan": "data/studies/s1.json", "shards": "all"}       alle Shards des Plans (höchstens 20 laufen gleichzeitig)
+#   {"cells": [{"writer": "b12", "base": "artifacts/base", "method": "lora", "rank": 8, "pool": 20,
+#               "train_args": ["--lr", "2e-3", "--lr-final", "2e-4"]}]}   Zellen direkt (ein Rechner)
+# spec (JSON), mode "base":
+#   {"mix": "data/mixes/brush-finn.json", "args": "--epochs 20", "max_minutes": 270, "resume": false}
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'cells = Studienzellen, base = gemeinsames Basismodell trainieren'
+        required: true
+        type: choice
+        options: [cells, base]
+      study:
+        description: 'Name der Studie bzw. des Basismodells (Ordner experiments/<name>/)'
+        required: true
+        type: string
+      spec:
+        description: 'JSON, siehe Kopf der Datei (Plan + Shards, Zellen, oder Mischung für "base")'
+        required: true
+        type: string
+      code_ref:
+        description: 'Optional: Commit, Tag oder Branch des Codes (leer = dieser Branch)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.m.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.code_ref || github.ref }}
+          persist-credentials: false
+      - id: m
+        name: Shards bestimmen
+        env:
+          MODE: ${{ inputs.mode }}
+          SPEC: ${{ inputs.spec }}
+          STUDY: ${{ inputs.study }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, re, sys
+          if not re.fullmatch(r"[A-Za-z0-9._-]+", os.environ["STUDY"]):
+              sys.exit("study: nur Buchstaben, Ziffern, '.', '_' und '-'")
+          spec = json.loads(os.environ["SPEC"])
+          if os.environ["MODE"] == "cells":
+              if "plan" in spec:
+                  with open(spec["plan"], encoding="utf-8") as f:
+                      n = len(json.load(f)["shards"])
+                  shards = list(range(n)) if spec.get("shards", "all") == "all" else [int(k) for k in spec["shards"]]
+                  if not all(0 <= k < n for k in shards):
+                      sys.exit(f"spec: the plan has shards 0 to {n - 1}")
+              elif "cells" in spec:
+                  shards = [-1]                       # the cells given, on one runner
+              else:
+                  sys.exit('spec: {"plan": ..., "shards": [...]} oder {"cells": [...]}')
+          else:
+              if "mix" not in spec:
+                  sys.exit('spec: {"mix": "data/mixes/....json", "args": "...", "max_minutes": 270}')
+              shards = []
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"shards={json.dumps(shards)}\n")
+          EOF
+
+  cells:
+    needs: plan
+    if: inputs.mode == 'cells'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.shards) }}
+    name: Zellen ${{ matrix.shard }}
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      SPEC: ${{ inputs.spec }}
+      STUDY: ${{ inputs.study }}
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.code_ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Abhängigkeiten installieren
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: BRUSH laden und umwandeln (außerhalb des Checkouts)
+        run: python scripts/brush_prepare.py --download --dir "$RUNNER_TEMP/brush"
+      - name: Zellen trainieren, messen, ablegen
+        # der Schlüssel nur in diesem Schritt (nicht bei pip install oder dem Download)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ "$SHARD" = "-1" ]; then
+            python3 -c 'import json, os; print(json.dumps(json.loads(os.environ["SPEC"])["cells"]))' > "$RUNNER_TEMP/cells.json"
+            CELLS=(--cells "$RUNNER_TEMP/cells.json")
+          else
+            PLAN=$(python3 -c 'import json, os; print(json.loads(os.environ["SPEC"])["plan"])')
+            CELLS=(--cells "$PLAN" --shard "$SHARD")
+          fi
+          python scripts/panel_study.py run "${CELLS[@]}" --study "$STUDY" --root "$RUNNER_TEMP/study" \
+            --brush-cache "$RUNNER_TEMP/brush/cache" --cache "$RUNNER_TEMP/data_cache" --no-fetch \
+            --threads "$(nproc)" --seeds 2 --upload
+
+  base:
+    needs: plan
+    if: inputs.mode == 'base'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    name: Basismodell ${{ inputs.study }}
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      SPEC: ${{ inputs.spec }}
+      STUDY: ${{ inputs.study }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.code_ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Abhängigkeiten installieren
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: BRUSH laden und umwandeln (außerhalb des Checkouts)
+        run: python scripts/brush_prepare.py --download --dir "$RUNNER_TEMP/brush"
+      - name: Basismodell trainieren, messen, ablegen
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          # jedes Feld einzeln, geprüft (ein Leerzeichen im Pfad verschiebt sonst die Felder)
+          field() { python3 -c 'import json, os, re, sys
+          s = json.loads(os.environ["SPEC"]); k = sys.argv[1]
+          if k == "mix":
+              v = s["mix"]
+              if not re.fullmatch(r"data/mixes/[A-Za-z0-9._-]+[.]json", v): sys.exit("spec mix: data/mixes/<name>.json")
+          elif k == "max_minutes": v = int(s.get("max_minutes", 270))
+          else: v = "--resume" if s.get("resume") else ""
+          print(v)' "$1"; }
+          MIX=$(field mix)
+          MAXMIN=$(field max_minutes)
+          RESUME=$(field resume)
+          ARGS=$(python3 -c 'import json, os, shlex; print(" ".join(shlex.quote(a) for a in shlex.split(json.loads(os.environ["SPEC"]).get("args", ""))))')
+          # the prepared sets of the BRUSH writers go into --cache: outside the checkout as well
+          eval "set -- $ARGS"
+          python scripts/experiment.py "$STUDY" --upload --keep-raw --seeds 1 $RESUME -- \
+            --mix "$MIX" --brush-cache "$RUNNER_TEMP/brush/cache" --cache "$RUNNER_TEMP/data_cache" \
+            --max-minutes "$MAXMIN" "$@"
