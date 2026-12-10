@@ -14,6 +14,10 @@ on:
         description: 'Optional: die App (Ordner web/) aus diesem Commit prüfen statt der aktuellen'
         required: false
         type: string
+      only:
+        description: 'Optional: nur diese Fälle (mit Komma getrennt, z. B. plain,no-service-workers)'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -70,4 +74,5 @@ jobs:
           HW_BROWSER: ${{ matrix.browser }}
           HW_NEED_MODEL: "1"
           HW_FIREFOX_VARIANTS: "1"
+          CHECK_ONLY: ${{ inputs.only }}
         run: node tests/web/browser_check.cjs

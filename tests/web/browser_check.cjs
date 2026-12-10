@@ -206,8 +206,13 @@ async function writes(browser, server, opts) {
     L.check(`${opts.name}: the PDF is saved`, typeof pdf === 'number' && pdf > 2000, String(pdf));
   } catch (e) {
     diag.exception = String(e && e.stack ? e.stack : e).slice(0, 600);
-    diag.seen = app ? await app.page.evaluate(() => [...document.querySelectorAll('main section:not([hidden]) h1, main section:not([hidden]) h2, main section:not([hidden]) .card:not([hidden]), [role="alert"]:not([hidden])')]
-      .map((e) => e.textContent.trim().replace(/\s+/g, ' ').slice(0, 140)).filter(Boolean).slice(0, 8)).catch((x) => String(x.message).slice(0, 100)) : null;
+    // what the person has in front of them: the visible text, and what the page is waiting for
+    diag.seen = app ? await app.page.evaluate(() => ({
+      hash: location.hash, ready: !!window.__hwReady,
+      text: (document.querySelector('main') || document.body).innerText.replace(/\s+/g, ' ').trim().slice(0, 500),
+      auth: !!localStorage.getItem('hw.auth'),
+      pending: performance.getEntriesByType('resource').filter((r) => !r.responseEnd).map((r) => r.name.slice(0, 90)).slice(0, 6),
+    })).catch((x) => String(x.message).slice(0, 100)) : null;
     L.check(`${opts.name}: ran without exception`, false, diag.exception);
   }
   diag.errors = app ? app.errors.slice(0, 20) : [];
