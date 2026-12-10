@@ -15,7 +15,11 @@ on:
         required: false
         type: string
       only:
-        description: 'Optional: nur diese Fälle (mit Komma getrennt, z. B. plain,no-service-workers)'
+        description: 'Optional: nur diese Fälle (mit Komma getrennt, z. B. plain,desktop-150)'
+        required: false
+        type: string
+      repeat:
+        description: 'Optional: jeden gewählten Fall so oft wiederholen (dann nur der Zettel)'
         required: false
         type: string
 
@@ -75,4 +79,5 @@ jobs:
           HW_NEED_MODEL: "1"
           HW_FIREFOX_VARIANTS: "1"
           CHECK_ONLY: ${{ inputs.only }}
+          CHECK_REPEAT: ${{ inputs.repeat }}
         run: node tests/web/browser_check.cjs

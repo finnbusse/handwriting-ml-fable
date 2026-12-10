@@ -19,6 +19,10 @@ if (!fs.existsSync(path.join(FIX, 'model.json')) || !fs.existsSync(path.join(FIX
 const TEXT = 'Liebe Grüße aus dem Urlaub, das Wetter ist herrlich.';
 const { png, onScreen, modelRepo } = L;
 
+// CHECK_REPEAT=n: every chosen case n times, the sheet ("Zettel") only: for something that
+// goes wrong once in many starts.
+const REPEAT = Math.max(1, Number(process.env.CHECK_REPEAT) || 1), QUICK = REPEAT > 1;
+
 const withLimit = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no result after ${ms / 1000} s`)), ms))]);
 
 /** What the browser has of the things the app builds on. */
@@ -175,9 +179,26 @@ async function writes(browser, server, opts) {
     L.check(`${opts.name}: Zettel has ink on the sheet`, diag.sheet.ink && diag.sheet.ink.n > 300, JSON.stringify(diag.sheet.ink));
     const seen = await onScreen(page, '#gen-paper');
     diag.sheet.screen = { before: blank, after: seen };
+    if (!(seen.dark - blank.dark > 200)) {
+      // Blank on the screen though it is written: is it only late, and does a new display of
+      // the canvases bring it?  (what the canvases are, for the record)
+      const canvases = () => page.evaluate(() => [...document.querySelectorAll('#gen-paper canvas')].map((c) => { const r = c.getBoundingClientRect(); return [c.width, c.height, Math.round(r.width), Math.round(r.height), Math.round(r.top)]; }));
+      const more = { canvases: await canvases() };
+      await page.waitForTimeout(1500);
+      more.later = (await onScreen(page, '#gen-paper')).dark;
+      await page.evaluate(() => { for (const c of document.querySelectorAll('#gen-paper canvas')) c.style.transform = 'translateZ(0)'; });
+      await page.waitForTimeout(400);
+      more.nudged = (await onScreen(page, '#gen-paper')).dark;
+      await page.evaluate(() => { for (const c of document.querySelectorAll('#gen-paper canvas')) c.style.transform = ''; window.dispatchEvent(new Event('resize')); });
+      await page.waitForTimeout(800);
+      more.resized = (await onScreen(page, '#gen-paper')).dark;
+      more.ink = await sheetInk(page).catch((e) => String(e.message));
+      diag.sheet.screen.more = more;
+    }
     L.check(`${opts.name}: Zettel shows the ink on the screen`, seen.dark - blank.dark > 200, JSON.stringify(diag.sheet.screen));
     diag.sheet.paint = await painting(page);
     checkPainting(opts.name, 'Zettel', diag.sheet.paint, diag.features);
+    if (QUICK) throw Object.assign(new Error('done'), { done: true });   // repeated: the sheet only
 
     // ---- Seite ----
     await page.click('.gen-modes [data-mode="seite"]');
@@ -254,6 +275,28 @@ const VARIANTS = [
   { name: 'forced-gpu', prefs: { 'gfx.webrender.software': false, 'layers.acceleration.force-enabled': true, 'gfx.canvas.accelerated': true, 'gfx.canvas.accelerated.force-enabled': true, 'webgl.force-enabled': true } },
 ];
 
+// A paint worker that comes up 5 s late (a slow start): everything asked of it waits, in order.
+const LATE_PAINT = `{
+  const W = window.Worker;
+  window.Worker = function (url, o) {
+    if (!/paint-worker\\.js/.test(String(url))) return new W(url, o);
+    const fake = { onmessage: null, onerror: null, onmessageerror: null, q: [], real: null, dead: false,
+      postMessage(m, t) { if (this.real) this.real.postMessage(m, t || []); else this.q.push([m, t || []]); },
+      terminate() { this.dead = true; if (this.real) this.real.terminate(); } };
+    setTimeout(() => {
+      if (fake.dead) return;
+      const r = new W(url, o);
+      r.onmessage = (e) => fake.onmessage && fake.onmessage(e);
+      r.onerror = (e) => fake.onerror && fake.onerror(e);
+      r.onmessageerror = (e) => fake.onmessageerror && fake.onmessageerror(e);
+      fake.real = r;
+      for (const [m, t] of fake.q) r.postMessage(m, t);
+      fake.q = [];
+    }, 5000);
+    return fake;
+  };
+}`;
+
 (async () => {
   const server = await L.start();
   const only = (process.env.CHECK_ONLY || '').split(',').filter(Boolean);
@@ -267,15 +310,21 @@ const VARIANTS = [
     { name: 'fast-kernel', init: "if (!localStorage.getItem('hw.kernel')) localStorage.setItem('hw.kernel', 'wasm');" },
     // (WebKit's driver does not answer for Hugging Face once a service worker controls the page)
     ...(L.BROWSER === 'webkit' ? [] : [{ name: 'service-worker', serviceWorkers: 'allow' }]),
+    // the paint worker starts late: what it draws must still show
+    { name: 'late-paint-worker', init: LATE_PAINT, viewport: { width: 1280, height: 620 }, dsf: 1.5 },
   ];
   try {
     const browser = await L.launch();
     console.log(`browser: ${L.BROWSER} ${browser.version()}`);
-    for (const c of cases) if (!only.length || only.includes(c.name)) await writes(browser, server, c);
+    for (const c of cases) {
+      if (only.length && !only.includes(c.name)) continue;
+      for (let k = 0; k < REPEAT; k++) await writes(browser, server, REPEAT > 1 ? { ...c, name: `${c.name}#${k + 1}` } : c);
+    }
     await browser.close().catch(() => {});
     if (L.BROWSER === 'firefox' && process.env.HW_FIREFOX_VARIANTS) {
       for (const v of VARIANTS) {
         if (only.length && !only.includes(v.name)) continue;
+        if (QUICK) continue;                 // (repeats: the plain cases only)
         // A browser that does not come up or never ends must not hold up the rest (Firefox 140
         // with forced-gpu on a runner without a graphics card ran into the job's limit twice).
         let b = null;
