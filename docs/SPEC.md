@@ -1137,6 +1137,9 @@ modes).
 | `dataset.py` | exclusions, calibration against the base model, composing lines |
 | `train.py` | fine-tuning (full, or an adapter; few-shot) |
 | `lora.py` | adapters: LoRA and bias-only, merge, save/load (3.1) |
+| `brush.py` | other writers (BRUSH, research only): safe reading, download, cache (3.2) |
+| `panel.py` | fixed test panels of writers: pool and held-out ids (3.2) |
+| `mix.py` | mix files: groups of writers for a shared base (3.3) |
 | `sampling.py` | text → ink |
 | `export.py` | checkpoint → browser files |
 
@@ -1265,9 +1268,456 @@ since new recordings move the held-out 8 % and with it the first N) and
 on the held-out lines of its own lines-only split; when the model records
 `held_out_line_ids` only lines held out in both count (`--no-legacy` runs:
 16 of 18), and `metrics.json` → `real_lines_left_out` says how many were
-left out. `scripts/experiment.py` hands `--no-fetch`, `--cache`, `--base`
-and `--writer` given to `hw.train` on to the evaluation, and `--root` sets
-where the run goes.
+left out. `scripts/experiment.py` hands `--no-fetch`, `--cache`, `--base`,
+`--writer`, `--brush-cache`, `--panel` and `--pool` given to `hw.train` on to
+the evaluation, and `--root` sets where the run goes.
+
+### 3.2 Other writers: BRUSH, named held-out lines, panels (`brush.py`, `panel.py`)
+
+Research tool for the question whether one shared base plus a small adapter
+per writer works for people other than the main writer. The other writers
+come from **BRUSH** (Kotani, Tellex, Tompkin, ECCV 2020: 170 writers, about
+160 English sentences each, tablet or touch screen, no timestamps).
+
+**Licence: non-commercial research only.** No BRUSH data (ink, texts, the
+cache, prepared sets, pictures of the writers' real lines) may go into the
+repository, a commit, an upload or a published page. The repository holds
+code, writer numbers and line ids only. `.gitignore` covers
+`refined_BRUSH.zip*` and `brush_cache/`; `scripts/brush_prepare.py` refuses
+to write inside the repository unless git ignores the place (default
+`data_cache/brush/`). A run's `--cache` receives the prepared set
+(`prepared_*.pkl`): keep it outside the repository as well.
+
+What the code does upload to the **private** model repo (only with
+`--upload`; the owner has decided that models trained with BRUSH writers may
+be kept there and offered in the owner's own app as selectable research
+models, for non-commercial research only): numbers (`metrics.json`, `history.json`, `meta.json` with line ids
+and per-writer measurements), weights trained on BRUSH writers (`adapter.pt`,
+a shared base, merged models with `--keep-models`) and pictures of
+**generated** ink of the evaluation's German texts. Never uploaded or drawn
+for a BRUSH writer: the writer's real lines or their texts. `scripts/evaluate.py`
+never draws `real_vs_model.png` for a BRUSH writer (with or without
+`--no-real-sheet`), the sample sheets of `hw.train` leave out every BRUSH
+piece (`train.shown`), `scripts/experiment.py --upload` refuses a run of a
+BRUSH writer that holds a `real_vs_model.png`, and `scripts/panel_study.py`
+checks every file of a cell folder against a list before an upload.
+
+**Cache.** `python scripts/brush_prepare.py --download --dir DIR` fetches the
+authors' public Google Drive file (`hw/brush.py`: `URL`, 566,630,781 bytes,
+sha256 `a4e35bcf…cff81`) into `DIR/refined_BRUSH.zip` and converts it to
+`DIR/cache` (about 10 s, 50 MB). The download goes to a `.part` file, is
+retried with growing pauses (a wrong size, e.g. Google's HTML page, counts as
+a failed attempt) and is renamed only when size and sha256 match; a complete
+file with another hash is refused at once. `--zip FILE` converts a local copy
+(checked the same way; `--unchecked` for other files). The zip holds Python
+pickles, which can run code while they are read: they are only ever read by
+`brush.loads`, which first checks every opcode against a short list and then
+unpickles with a class lookup that knows numpy's array reconstruction and
+nothing else; anything else stops the conversion. The cache is read without
+pickle (`np.load(allow_pickle=False)`, JSON):
+
+- `b<w>.npz`: `points` float32 (P, 3) x, y, eos of all lines one after the
+  other (the recording's own coordinates, y down, no rescaling), `offsets`
+  (L + 1), `char` int16 (P): BRUSH's label of each point (index into the raw
+  text). Written with a fixed zip date, so a conversion is byte-for-byte
+  repeatable.
+- `b<w>.json`: per line `id` (`brush-b<w>-<sid:03d>`), `sid`, `order`,
+  `text`, `text_norm`, `decision`, `reason`, `n_points`, `n_strokes`.
+- `index.json`: counts and a character report.
+
+Decisions per line: `keep` (base alphabet), `keep-new` (also `& = * ] _ @`,
+which the project's alphabet has and the base model never wrote), `drop`
+(`Charset.normalize` would change what the text says the ink shows, such as
+`$` → `S`; 375 of 27,649 lines). Only the original variant of each line is
+read (not BRUSH's resampled or interpolated copies). The conversion of the
+release gives the same arrays and JSON as the verified research cache for all
+170 writers.
+
+**Reading a writer.** `--brush-cache DIR` with `--writer b<number>` (in
+`hw.train` and `scripts/evaluate.py`) reads that BRUSH writer instead of the
+capture app's recordings (`sources.load_all(brush_cache=)` →
+`brush.load_writer`): lines only, no older datasets, nothing fetched
+(`--lines-only --no-legacy` are implied and recorded in `meta.json` → `args`).
+Kind `line`, source `brush`, one session per writer. BRUSH has no time: the
+sentence id is taken as drawing order, `created_at` is synthetic (2020-01-01
+plus one minute per sentence id, `created_at_synthetic` true), and
+`hw.prep.resample_time` uses the point index as time. Left out: the `drop`
+lines and the **symbol and letter drills** (`brush.is_drill`: at least half
+of the words, and at least two, are three equal characters, e.g.
+`&&& +++ ===`, `ddd eee fff ggg`; BRUSH prompts around 134-157). Their labels
+are unreliable (writers wrote other numbers of repeats than the text says)
+and they teach nothing about running text, so they are neither trained on nor
+held out. `--writer b<n>` without `--brush-cache`, or `--brush-cache` with
+another writer or one the cache does not have, stops before the data is read.
+
+**Named held-out lines.** `hw.train --held-out-ids FILE` (one id per line,
+`#` starts a comment, as `--limit-ids`) holds out exactly those lines instead
+of `dataset.split`'s choice (`train.load_with_held_out`). Nothing measured on
+the writer may come from them, so the preparation is always fitted on the
+training side (`dataset.calibrate` `fit=`; calibrating on all of a writer's
+lines moved BRUSH writers' `xh_model` by up to 11 %):
+
+| with | training lines | preparation fitted on |
+|---|---|---|
+| nothing else | every other recording | every other recording |
+| `--limit-ids` | exactly those (both sides given; no other recording is read into the preparation, so the run does not depend on which others exist) | the listed lines |
+| `--limit-lines N` | the first (or random) N of the lines that survive a preparation fitted on everything but the held-out lines | the N lines |
+
+Unchanged rules: a held-out line may never be trained on (a listed training
+line that is held out stops the run before the data is prepared), a held-out
+id that is not a line of the recordings stops the run, and if the fitted
+preparation drops a held-out line the run stops. Dropped training lines are
+recorded (`meta.json` → `dropped_ids`, and `few_shot.dropped_ids`). It does
+not go with `--train-all`. `meta.json` → `held_out_from`: `file` or `panel`
+(absent: `dataset.split`).
+
+**Panels.** `data/panels/brush12.json` is the fixed test panel: 12 BRUSH
+writers (5 cursive, 3 mixed, 4 print; style labels and a short note by eye),
+per writer `pool` = the first 100 usable lines in drawing order and
+`held_out` = the next 30 usable non-drill lines (ids only). `hw/panel.py`:
+`panel.lines(path, writer, n)` → (first n pool ids, held-out ids);
+`panel.writers(path)` → the names, which **a shared base model must never
+train on**. `hw.train --panel FILE --pool N` is short for `--limit-ids` (the
+first N pool ids of `--writer`) plus `--held-out-ids` (its held-out ids); it
+does not go with `--limit-lines`, `--limit-ids` or `--held-out-ids`. So N =
+20 is part of N = 50, and every N of a writer is scored on the same 30 lines.
+`--tune K` (with `--panel`) holds out the **last K lines of the pool**
+instead of the test lines (N at most 100 − K; `held_out_from: panel-tune`):
+for choosing a learning rate or a budget without ever looking at the test
+lines (`panel.lines(path, writer, n, tune)`).
+
+**Evaluation of other writers** (`scripts/evaluate.py --brush-cache DIR
+--writer b<n>`, or `--panel FILE --pool N` for any writer). The real lines are
+named, not split off (`named_real_lines`):
+
+- a model trained on this writer: its own held-out lines (`meta.json` →
+  `held_out_line_ids`), prepared exactly as in its training: same
+  `calibration` and `line_size`, fitted on `few_shot.train_line_ids` (or on
+  every other line for a run with `--held-out-ids` and no limit; a run with
+  `dataset.split`'s held-out side is prepared on all lines, as it was trained);
+- `--panel FILE --pool N`: the panel's held-out lines, prepared fitted on the
+  first N pool lines; this is how a model that never saw the writer (an
+  unadapted base) is compared. For a model trained on the writer the
+  evaluation stops if it trained on one of the panel's held-out lines, and
+  also unless it was trained with this panel and this N (`meta.json` →
+  `held_out_from: panel`, `args.pool`): otherwise its real lines would be
+  prepared with another fit than its training's. A model whose base trained
+  on the writer (`meta.json` → `mix.writers`, or `base_writers`, which
+  `hw.train --init` copies from the starting model: its `mix` writers, its
+  own writer and its `base_writers`) is refused with `--panel`: it is no
+  test of an unseen writer.
+- a model of the main writer trained with named held-out lines
+  (`held_out_from` in `meta.json`, e.g. `--held-out-ids`) takes the same
+  route: its own held-out lines, prepared fitted on the recordings its
+  training read (its `--lines-only` / `--no-legacy`), instead of
+  `dataset.split`'s lines.
+  A model that was not trained on this writer (the pretrained base, or a
+  shared base of other writers, whose `xh_model` is a median over them) gets
+  the `xh_model` of that fit to turn its ink into the writer's x-heights,
+  the value an adapter run on those lines starts with (`metrics.json` →
+  `xh_model_from: fit`). A shared base evaluated on a writer it trained on
+  uses that writer's own value from `meta.json` → `mix.writers`
+  (`xh_model_from: mix`).
+- `--no-real-sheet` leaves out `real_vs_model.png` (the writer's real lines
+  and their texts); for a BRUSH writer it is never drawn.
+
+The German text measurements (`first_try`, `drift`, `dots`, …) are the same
+as for the main writer; `style`, `stroke_height_ratio` and
+`ink_per_letter_ratio` then compare with that writer's real lines (English
+sentences). `metrics.json` adds `writer`, `real_lines_from` (`model` or
+`panel`), `fit_lines` and `style_sd` (the spread of every style value between
+the seeds: with one seed a style difference between two models can be
+noise). As before, the real lines are compared without `level_words`.
+
+`dots` and `dots_capital_umlauts` count the dots the texts call for on the
+texts **as written** (`evaluate.dot_rate`), not as the model's alphabet
+normalises them. The pretrained base has no umlauts and writes `Apfel` for
+`Äpfel`; counted on its own text it was asked for 10 dots instead of 86 and
+scored 0.90 against 0.08-0.22 for adapted models, which write umlauts. For
+every model with the full alphabet the numbers are unchanged. Whether an
+umlaut looks like the writer's own hand is not measured (see 3.4, open).
+
+Cost on this machine (2 threads, b12, LoRA rank 8, N = 50): preparation a few
+seconds; one epoch of 48 items 26 s, of 960 items 260 s (a 20-epoch run about
+90 minutes). `LineComposer.sample` now falls back to the letter words when
+the pool it drew is empty (BRUSH's held-out lines have no digit words; every
+case that drew from a filled pool is unchanged).
+
+### 3.3 A shared base of many writers (`mix.py`, `train.py --mix`)
+
+Research tool: a base fine-tuned on many writers at once, so that a new
+writer needs only a small adapter and few lines. `hw.train --mix FILE` trains
+on the groups of writers the file names; it replaces `--writer` and does not
+go with `--panel`, `--pool`, `--limit-lines`, `--limit-ids`, `--held-out-ids`
+or `--train-all` (argparse errors, before any data is read). Everything else
+(adapters, `--epochs`, `--max-minutes`, `--resume-from`, ...) works as for one
+writer. `data/mixes/brush-finn.json` (writer names only):
+
+```json
+{"groups": [
+  {"name": "brush", "writers": "brush-all-but-panel", "panel": "data/panels/brush12.json", "share": 0.7},
+  {"name": "finn", "writers": ["finn"], "share": 0.3}]}
+```
+
+| Key of a group | Meaning |
+|---|---|
+| `name` | for `history.json` and `meta.json` |
+| `writers` | a list of names (`b<n>`: BRUSH, read with `--brush-cache`; otherwise a writer of the capture app), or `"brush-all-but-panel"`: every writer of the BRUSH cache except the writers of `panel` (required then) and of `exclude` |
+| `exclude` | names left out |
+| `share` | share of an epoch's items drawn from the group (> 0; the shares are scaled to add up to 1, `mix.allocate` by largest remainders) |
+| `special_share` | `--special-share` of the group's writers; default the option's value for capture-app writers and **0 for BRUSH writers** (BRUSH has no umlauts; its few lines with characters the base never wrote are symbols, and 30 % of the composed words drawn from them would teach symbols, not hands) |
+| `val_real_items`, `val_composed_items` | how many held-out real pieces and composed lines of the group are scored after every epoch (240 and 80), taken from the writers in turn |
+
+- **Test panel writers are refused.** A writer of any panel in
+  `data/panels/` or named in the mix stops the run with an error that names
+  them (`b1, b12 are writers of a test panel ...`), unless
+  `--allow-panel-writers` is given: a base meant for testing adapters on
+  them must never have seen them.
+- **The test panel's sentences are left out, whoever wrote them.** BRUSH
+  writers copied one shared list of prompts: the 360 held-out lines of the
+  12 panel writers are only 66 different sentences, and 4,921 of the 22,282
+  lines of the other 158 writers say one of them (about 22 %). A base that
+  trained on them would know the test texts in other hands, while the
+  pretrained base never saw them. So every line whose text (lower case,
+  single spaces, `mix.text_key`) is a held-out text of a panel in
+  `data/panels/` or named in the mix is dropped before a writer is prepared
+  (`mix.panel_texts`, `prepare_writer(exclude_texts=)`); `meta.json` →
+  `mix.panel_texts` (how many sentences) and `panel_texts_left_out` (how
+  many lines, also per writer). Pool sentences stay: the adapter trains on
+  them anyway.
+- **Every writer is prepared on their own lines**, as a single-writer run
+  with `--lines-only --no-legacy` and named held-out lines would be
+  (`train.prepare_writer`): the held-out side is what a single-writer run
+  holds out (`dataset.split` on the writer's full preparation: 8 %, at least 4,
+  chosen by a hash of the text, never a line with a rare character; for a
+  BRUSH writer about 11 of 140 lines; since the hash depends on the text, a
+  sentence BRUSH gave every writer is held out for all who wrote it); then
+  the preparation the writer is trained on is fitted on the other lines only
+  (`dataset.calibrate fit=`). Nothing measured on one writer is applied to
+  another. Held-out lines the fitted preparation loses are recorded
+  (`meta.json` → `mix.writers.<w>.dropped_held_out`) and not scored.
+  Both preparations are cached in `--cache` (`prepared_*.pkl`).
+- **One Corpus per writer** (`MixCorpus`): the writer's own words for the
+  composed lines (a composed line never mixes writers), own word gaps and own
+  `xh_model` when the items are encoded. An epoch draws each group's share of
+  `--epoch-items`; within a group the writers take turns in a shuffled order,
+  so over the epochs each gets the same number of items (± 1); a writer's
+  items are made by that writer's `Corpus.epoch` (composed lines, dot weight,
+  special share). The **real share is kept per group**: round(items ×
+  `--real-share`) real items for the whole group, spread over its writers by
+  their items (largest remainders in a shuffled order, `Corpus.epoch(n_real=)`);
+  rounding 4 or 5 items per writer one by one had given the BRUSH group 76.5 %
+  real items instead of 70 %. The capture-app writer inside a mix therefore
+  keeps the single-writer recipe; only the number of items per epoch is the
+  group's share.
+- **Validation per group**: `history.json` → `groups.<name>`: `val_real`,
+  `val_composed` (at the spread correction chosen for the whole mix),
+  `val_items`, and per epoch `items`, `real_items`. The values used for the
+  spread correction, the score and the top-level `val_real` /
+  `val_composed` are the groups' values weighted by their shares (groups
+  without held-out lines left out). The score uses the real held-out lines
+  as for one writer. Scoring all held-out pieces of 158 BRUSH writers (about
+  1,800) would take longer than the epoch itself; 240 per group take about
+  10 % of an epoch.
+- **Pictures**: sample sheets show the capture-app writers' lines only
+  (`MixCorpus.val_real`); BRUSH ink is never drawn into a run's output.
+- `meta.json`: `writer: "mix"`, `held_out_line_ids` (all writers), and
+  `mix`: the file, per group `share`, `writers`, `n_writers`, `counts`,
+  `data_snapshot` (number and hash of the ids of its recordings), the median
+  `xh_model`, and per writer `xh_model`, `step_xh`, `tall_ratio`, `gap_xh`,
+  line counts and dropped ids. `xh_model`, `step_xh`, `gap_xh` and
+  `tall_ratio` at the top are **medians over the writers** (each writer once,
+  whatever the share): the base has no hand of its own, and the median is
+  that of a typical writer of the mix; it is only used to sample from the
+  base itself (sheets, `size_by_bias`). An adapter on the base measures its
+  writer's own values, and `scripts/evaluate.py` gives a base the writer's
+  own fit (3.2).
+- **Adapters on a shared base**: `hw.train --init <base>/best --writer b<n>
+  --brush-cache DIR --panel ... --pool N --adapter lora`; a base that already
+  knows the German characters can leave out the `newchars` extra:
+  `--adapter-extra bias --new-char-boost 1` (tested end to end).
+- **Continuing**: `scripts/experiment.py NAME --upload --keep-raw ... -- --mix
+  FILE --max-minutes M ...` stores the run (with `last/raw.pt`) under
+  `experiments/NAME/`; `scripts/experiment.py NAME --resume --upload
+  --keep-raw -- <the same options>` downloads it, continues it with
+  `--resume-from` (the learning-rate curve goes on where it stopped; the
+  optimiser state is not stored, as for every resumed run) and replaces it.
+  With `--mix` the evaluation of `experiment.py` measures the main writer
+  (the BRUSH options are not handed on).
+
+Cost on this machine (2 threads; `data/mixes/brush-finn.json`: 158 BRUSH
+writers and the main writer, 20,715 training and 1,771 held-out lines):
+
+| | |
+|---|---|
+| preparation of 159 writers, not cached | 277 s (about 1.7 s per writer: two preparations each) |
+| the same, cached | 22 s |
+| memory of the prepared set (159 Corpus objects) | about 610 MB (850 MB resident against 240 MB before); the whole run peaked at 2.0 GB |
+| one epoch of 960 items (with the scoring of 240 + 27 real and 160 composed held-out items) | 301 s |
+| a tiny mix (6 BRUSH writers + the main writer), 48 items | 29 s per epoch, 84 s in all |
+
+(These were measured before the panel's sentences were left out.) Without
+them about 17,300 BRUSH lines remain, about 15,900 training lines after each
+writer's held-out side. One pass over them takes, with 70 % real items:
+
+| base | mix file | BRUSH real items per epoch of 960 | epochs per pass | hours per pass here |
+|---|---|---|---|---|
+| B2 (BRUSH only) | `data/mixes/brush.json` | 672 | about 24 | about 2 |
+| B3 (BRUSH + main writer 30 %) | `data/mixes/brush-finn.json` | 470 | about 34 | about 2.9 |
+
+Sensible defaults: about two passes (B2 `--epochs 48`, B3 `--epochs 68`),
+in jobs of `--max-minutes 270` continued with `--resume` (3.4). A free
+4-core runner was not measured; the training uses all its cores, which
+helps an LSTM of this size little. B3's share of 30 % for the main writer is
+not tuned (open, 3.4).
+
+### 3.4 Panel study and its workflow (`scripts/panel_study.py`, `.github/workflows/panel.yml`)
+
+Runs study cells one after another on one machine and stores one result row
+per cell. A cell is `{writer, base, method, pool, seed, train_args}` plus the
+optional `lr` and `tune` (`name` is made from them: `b12-base-lora8-n20-s0`,
+`b12-b0-full-lr0.0002-n20-s0-t10`, or given):
+
+| Key | Meaning |
+|---|---|
+| `writer` | a writer of the panel (`--panel`, default `data/panels/brush12.json`) |
+| `base` | a local model directory, or `hf:<path>` in the private model repo (e.g. `hf:experiments/mixb/best`), downloaded with `HF_TOKEN` (never printed). A base whose `meta.json` shows it trained on the writer (`panel.writers_seen`: `mix.writers`, `base_writers`, its own writer) is refused |
+| `method` | `none` (no training: the base as it is), `full`, `lora` (`rank`, default 8), `bias` |
+| `pool` | N: train on the first N lines of the writer's pool |
+| `lr` | `--lr lr --lr-final lr/10` |
+| `tune` | K: a **tuning cell**, see below |
+| `seed`, `train_args` | `hw.train --seed`; further `hw.train` options. Refused: options the cell sets itself (`--out`, `--init`, `--writer`, `--panel`, `--pool`, `--seed`, `--tune`, ...) and `--patience` / `--max-minutes`, which would keep the epoch that scores best on the test lines (a stopped run keeps `best/` by its held-out score). A cell always uses its whole budget, and `run` checks that the kept model is the last epoch |
+
+For every cell: train (unless `none`) with `hw.train --init <base> --writer
+<w> --brush-cache --panel --pool N --seed`; evaluate with
+`scripts/evaluate.py --panel --pool N --no-real-sheet` (`--seeds 2` by
+default: with one seed, style differences between methods were as large as
+the noise); and score the **held-out likelihood** of the writer's 30 test
+lines under the cell's model (`train.score_held_out`, calibration `letters`,
+line size `blend`, `level_words`, the pieces of `Corpus.val_real`, every model
+loaded with the full alphabet) with two preparations of the same lines:
+
+- `heldout_nll` (and `heldout_nll_spread`, the best of the spread
+  corrections `hw.train` tries): fitted on the first N pool lines, the
+  training's own preparation. Compares methods and bases **within one
+  writer and N**.
+- `heldout_fixed_nll`: fitted on the whole pool (100 lines, never a test
+  line), the same preparation for every N, method and base of the writer
+  (`panel.scoring_fit`). Use it **across N**. BRUSH has no timestamps, so the
+  resampling step is fitted on the lines: with the per-N fit the same
+  untrained base scored b113's test lines at 0.775 / −0.094 / −0.653 nats per
+  point for N = 20 / 50 / 100 (8,059 / 9,600 / 10,549 points), only because
+  the preparation changed.
+
+`panel_study.py summary --rows <root>/<study>/rows.jsonl` prints every row
+with `delta_nll` (against the `none` cell of the same writer, base and N) and
+`delta_fixed` (against the `none` cell of the same writer and base).
+
+**Tuning cells** (`tune` K): `hw.train --tune K` holds out the last K pool
+lines instead of the test lines, N is at most 100 − K; no evaluation, and the
+row reports only `tune_nll` (those K lines, the training's preparation). The
+learning rate and the budget are chosen on them, never on the test lines.
+
+Output: `<root>/<study>/<cell>/` with `metrics.json` (the row: the held-out
+NLLs, `first_try`, `drift`, `dots`, `delivered_faulty`, ..., `style_diff`,
+`style_sd`, `xh_model_from`, the last epoch's `val_real`, `grad_norm`,
+`clipped`, `real_items`, adapter parameters and file size, minutes of
+training / evaluation / scoring, the code commit; the evaluation's metrics
+nested), `history.json`, `adapter.pt` (adapter cells; the merged 15 MB model
+only with `--keep-models`, in `model/`) and `sheets/` (the evaluation's own
+German texts: generated ink only). The working folder `_work/<cell>/` is
+removed after the cell. Before anything is uploaded every file of a cell
+folder is checked against that list (`check_upload`). `<root>/<study>/rows.jsonl`
+collects the rows (written before the upload). A cell whose folder holds
+`metrics.json` is skipped; with `--upload` (to `experiments/<study>/<cell>/`
+of the private model repo) a cell counts as done only once its
+`metrics.json` is in the repo, so a cell whose upload failed is uploaded on
+the next run instead of being skipped for ever. A failing cell (any error;
+only its type and message are printed) is reported and the shard goes on.
+
+```
+python scripts/panel_study.py plan --study lr1 --writers b119 b113 --bases b0=artifacts/base \
+    --methods full@1e-4 full@2e-4 full@4e-4 lora8@1e-3 lora8@2e-3 lora8@4e-3 --pool 20 90 \
+    --tune 10 --lines-budget 36 --shards 1 --out data/studies/lr1.json
+python scripts/panel_study.py plan --study g1 --bases b0=artifacts/base b2=hf:experiments/mixb/best \
+    b3=hf:experiments/mixbf/best --methods none full@2e-4 lora8@2e-3 bias@2e-3 --pool 20 50 100 \
+    --lines-budget 36 --shards 20 --out data/studies/g1.json
+python scripts/panel_study.py run --cells data/studies/g1.json --shard 0 --brush-cache DIR --cache DIR --no-fetch
+```
+
+`plan` writes the cells of a grid (writers × bases × methods × N × seeds; a
+`none` cell once per writer, base and N; `--tune` makes tuning cells and no
+`none` cells) and splits them into shards of about equal estimated minutes
+(longest first, each into the lightest shard). Methods are `none`, `full`,
+`bias`, `lora<rank>`, each optionally `@<lr>`. **`--lines-budget K`** sets
+the budget in items per pool line instead of epochs: `--epochs
+--budget-epochs` (6) and `--epoch-items K·N/6`, e.g. K = 36: N = 20 → 6 ×
+120, N = 50 → 6 × 300, N = 100 → 6 × 600 items (about 25 real draws per
+line at 70 % real items, last epoch kept). Cost model: 4.4 minutes per 960
+items (0.27 s per item on 2 free threads; up to 0.49 s when the machine is
+shared), 1.2 per evaluation seed, 0.5 per cell; a note says when a shard is
+longer than the 300 minutes a job has for it. A plan holds writer names,
+paths and options only, so it may be committed (`data/studies/`).
+
+Estimates with that cost model (2 threads here; a runner was not measured):
+the LR check above is 24 tuning cells, about 3.8 hours (one job); the grid
+of 12 writers × 4 bases (B0 pretrained, B1, B2, B3) × `none` + 3 trained
+methods × N 20/50/100 is 576 cells, about 95 hours, 20 shards of about 286
+minutes, i.e. one wave of 20 parallel jobs; with 3 bases about 71 hours.
+The earlier recipe (20 epochs of 960 items per cell) would have taken about
+88 minutes of training per cell, about 850 hours for the same grid.
+
+Measured here before the protocol changes (2 threads, b12, N = 20, one epoch
+of 48 items, `--seeds 1`): a `none` cell 0.7-1.1 minutes, a trained cell
+1.9-2.2 minutes; LoRA rank 8 with both extras 750 kB, without `newchars`
+480 kB.
+
+**Open questions the code does not answer yet** (from the protocol review):
+the learning rate per method and whether the budget suffices (run the LR
+check first; the reviewer's runs at N = 50 had LoRA ahead of full at lr
+2e-3 vs 2e-4, but full had 30 % of its steps clipped and both still
+improved); a second training seed for the cells that decide a question
+(e.g. N = 20 LoRA vs full); a style distance scaled by the spread of the
+writer's own lines; a legibility number per cell (the "Leser" on the
+same-text samples: `first_try` does not see misspelt words); whether an
+umlaut looks like the writer's own hand (a side-by-side sheet of German words
+next to the writer's real lines, kept local); and B3's share for the main
+writer (0.1 / 0.3 / 0.5, judged on 2-3 non-panel BRUSH writers adapted at
+N = 20).
+
+**Workflow** `.github/workflows/panel.yml` (manual only): inputs `mode`
+(`cells` or `base`), `study`, `spec` (JSON) and `code_ref`. Each job checks
+out the code (without keeping the checkout's credentials), installs Python
+3.12 (pip cache), torch (CPU) and the requirements, and builds the BRUSH
+cache with `scripts/brush_prepare.py --download --dir $RUNNER_TEMP/brush`
+(outside the checkout; the prepared sets go to `--cache
+$RUNNER_TEMP/data_cache`). The converted cache is **not** kept in an Actions
+cache: caches of a public repository can be restored by workflows of pull
+requests, including ones from forks, so they are not private to the
+repository's own runs; every job downloads the 566 MB again. No GitHub
+artifacts are uploaded; the logs hold writer numbers, line counts and
+measurements only. `HF_TOKEN` comes from `secrets.HF_TOKEN` and is set only
+for the one step that trains and uploads (not for `pip install` or the
+download); inputs reach the scripts through environment variables, never
+pasted into a command, and every field of `spec` is read on its own (`mix`
+must be `data/mixes/<name>.json`).
+
+- `cells`: `{"plan": "data/studies/g1.json", "shards": [0, 1, 2]}` runs those
+  shards side by side (one runner each; `"shards": "all"` for every shard of
+  the plan, which must be committed on the ref), or `{"cells": [...]}` runs the given
+  cells on one runner; `panel_study.py run ... --seeds 2 --upload`, 330
+  minutes per job.
+- `base`: `{"mix": "data/mixes/brush.json", "args": "--epochs 48",
+  "max_minutes": 270, "resume": false}` runs `scripts/experiment.py <study>
+  --upload --keep-raw --seeds 1 -- --mix ... --max-minutes 270`, stored under
+  `experiments/<study>/`; the same input with `"resume": true` continues it in
+  a new job. `--max-minutes` is checked after every epoch, so one epoch (about
+  5 minutes) and the evaluation (a few minutes) come on top: 270 leaves room
+  for installing, the download and the preparation within the 330 minutes.
+
+`.github/workflows/experiments.yml` takes its inputs the same way now (name,
+options and arguments through environment variables, split with `shlex`;
+`permissions: contents: read`).
 
 ## 4. MCP server (`server/`)
 
