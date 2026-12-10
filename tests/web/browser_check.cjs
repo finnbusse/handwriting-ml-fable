@@ -41,7 +41,8 @@ async function modelRepo() {
     const file = u.pathname.slice(REPO.length);
     if (file === 'model.json') return { status: 200, body: JSON.stringify(MAN) };
     if (file === 'trained_on.json') return { status: 200, body: { date: '2026-11-20', lines: 100 } };
-    if (file === 'model.bin') return { status: 302, headers: { location: `${cdn}/repos/ab/cd/model.bin?download=true` }, body: '' };
+    // (WebKit's driver cannot answer with a redirect: there the file comes straight away)
+    if (file === 'model.bin') return L.BROWSER === 'webkit' ? { status: 200, headers: { 'content-type': 'application/octet-stream' }, body: BIN } : { status: 302, headers: { location: `${cdn}/repos/ab/cd/model.bin?download=true` }, body: '' };
     return { status: 404 };
   };
 }

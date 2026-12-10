@@ -570,6 +570,12 @@ function showNoStorage() {
   $('bar').hidden = true;
 }
 
+/** Asks the browser to keep the storage.  Never waited for: Firefox asks the person, and the
+ *  answer may come much later or never; nothing may stand still until then. */
+function askPersist() {
+  store.requestPersist().then((kept) => { if (kept !== null) app.persisted = kept; }, () => {});
+}
+
 async function boot() {
   document.addEventListener('contextmenu', (e) => { if (e.target.closest('#v-erfassen')) e.preventDefault(); });
 
@@ -627,7 +633,7 @@ async function boot() {
       if (record.writer_id === (app.writer && app.writer.id)) app.localDone.add(record.prompt.id);
       if (app.skipped.delete(record.prompt.id)) await saveSkipped();
       updateWaiting();
-      if (app.persisted !== true) app.persisted = await store.requestPersist();
+      if (app.persisted !== true) askPersist();
     },
   });
 
@@ -719,7 +725,7 @@ async function boot() {
   await route();
   updateWaiting();
 
-  app.persisted = await store.requestPersist();
+  askPersist();
   if ('serviceWorker' in navigator && window.isSecureContext) {
     // A new worker taking over means new code on disk; the running page is still the old one.
     const hadController = !!navigator.serviceWorker.controller;
