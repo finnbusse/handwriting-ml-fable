@@ -7,6 +7,7 @@ let failed = [];
 // the page mode's PDF tools (download, share); a line of its own, as the list above changes often
 tests.push('test_pdf_share.cjs');
 // an entry is a file, or [file, env] for a file run in parts (each run has 300 s)
+tests.push(['test_page_mode.cjs', { PAGE_GROUP: 'run' }]);   // the page mode's run of hours (GROUPS.run); apart from the list, which changes often
 for (const entry of tests) {
   const [t, env] = Array.isArray(entry) ? entry : [entry, null];
   const name = env ? `${t} (${Object.entries(env).map(([k, v]) => `${k}=${v}`).join(' ')})` : t;

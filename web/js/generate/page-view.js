@@ -117,10 +117,11 @@ export function createPageView(deps) {
   // A piece the layout flags (a word off the line or far too tall, document.js:
   // preparePiece) gets one more attempt, with a seed derived from its own, and the
   // one with fewer flags is kept.  About 1.5 % of pieces (3 of ~200 test pieces).
+  // after: the first attempt goes in after that many pieces queued (engine-client.js: createEnginePool).
   const RETRY_SALT = 0x2545F491;
-  async function writeChecked(pool, r, i, seed, first) {
+  async function writeChecked(pool, r, i, seed, first, after) {
     const job = { text: r.plan.pieces[i].text, bias: r.bias };
-    const w = preparePiece(await pool.writePiece({ ...job, first, seed }), r.info.xhModel);
+    const w = preparePiece(await pool.writePiece({ ...job, first, after, seed }), r.info.xhModel);
     if (!w.flags.length) return w;
     r.retried = (r.retried || 0) + 1;
     try {
@@ -962,7 +963,8 @@ export function createPageView(deps) {
     try {
       const w = await writeChecked(pool, r, i, pieceSeed(r.seed, i, ver), true);
       if (r === P.run && r.version[i] === ver) {
-        r.written[i] = w; r.done = r.written.filter(Boolean).length;
+        if (!r.written[i]) r.done++;                          // done: the pieces written, counted as they come
+        r.written[i] = w;
         layouts().piece(r.id, i, w);
         if (animateOn()) r.redoNext.set(i, ++P.posted);       // the pen writes the new ink, once it is laid out
         relayout();
@@ -1015,7 +1017,65 @@ export function createPageView(deps) {
   async function write(anew = false) {
     if (running) return;
     running = true;
-    try { await run(anew); } finally { running = false; }
+    try { await run(anew); } catch (e) { stopped(e); } finally { running = false; }
+  }
+
+  /** Something threw on the way (the parse or the plan of an odd text, a worker that would
+   *  not take the plan): the note and Diagnose say so, and the button works again instead of
+   *  doing nothing.  What is written stays; a run that had not begun is not paused. */
+  function stopped(e) {
+    console.error(e);
+    diagNote('Fehler', `Schreiben (Seite): ${e && e.message ? `${e.name || 'Error'}: ${e.message}` : String(e)}`);
+    if (P.phase === 'writing') {
+      const r = P.run;
+      ++token;                   // whatever of it is still on its way is not taken any more
+      clearTimeout(stallTimer);
+      P.stalled = false;
+      if (P.pool) P.pool.cancel();
+      if (r) {
+        r.cancelled = true;
+        // a document shown with pieces missing (a "Fortsetzen" that threw) stays paused
+        r.halt = P.view === r && r.done > 0 && r.done < r.plan.pieces.length;
+        // an update not shown yet: the document before stays as it was
+        if (r.prev && P.view !== r) { try { layouts().drop(r.id); } catch (_) { /* gone with it */ } P.run = r.prev; }
+      }
+      P.phase = 'idle';
+      unfollow();
+    }
+    letSleep();
+    note('Beim Schreiben ist etwas schiefgegangen. Bitte versuch es noch einmal.');
+    try { sync(); schedule(); } catch (e2) { console.error(e2); }
+    idleCheck();
+  }
+
+  // The screen stays on while the engines write (where the browser can keep it on): a long
+  // text takes hours, and a phone whose screen goes dark puts the page to sleep with its
+  // engines.  Hidden, the browser lets the lock go; shown again while writing, it is asked
+  // for again.  Released once nothing is written (done, paused, stopped).  Never throws:
+  // without it, or refused (battery saver), the text is written all the same.
+  let wake = null, waking = false, wakeHooked = false;
+  function stayAwake() {
+    try {
+      if (!wakeHooked) {
+        wakeHooked = true;
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') stayAwake(); });
+      }
+      if (P.phase !== 'writing' || waking || (wake && !wake.released) || document.visibilityState !== 'visible') return;
+      const lock = typeof navigator !== 'undefined' && navigator.wakeLock;
+      if (!lock || typeof lock.request !== 'function') return;
+      waking = true;
+      Promise.resolve().then(() => lock.request('screen')).then((s) => {
+        waking = false;
+        if (!s) return;
+        if (P.phase === 'writing') wake = s;
+        else Promise.resolve().then(() => s.release()).catch(() => {});   // done meanwhile
+      }, () => { waking = false; });
+    } catch (_) { waking = false; }
+  }
+  function letSleep() {
+    const s = wake;
+    wake = null;
+    if (s && !s.released) Promise.resolve().then(() => s.release()).catch(() => {});
   }
 
   async function run(anew) {
@@ -1069,6 +1129,7 @@ export function createPageView(deps) {
     const r = P.run;
     P.spot = null;
     P.phase = 'writing'; followOn();
+    stayAwake();
     sync();
     // the rest in a task of its own: the parse and the plan of a five-page document take
     // 24 and 21 ms the first time (CPU slowed 4x), and with what follows they held the page
@@ -1081,8 +1142,10 @@ export function createPageView(deps) {
       el.stage.scrollTop = 0;
     }
     schedule();
-    layouts().start(r.id, plan, { gapXh: m.info.gapXh, sizeByBias: r.sizeByBias }, kept ? { from: prev.id, map } : {});
+    // the document before goes first: it is not shown any more, and it does not stay behind
+    // in the layout if the start fails (stopped)
     if (prev && !kept) layouts().drop(prev.id);
+    layouts().start(r.id, plan, { gapXh: m.info.gapXh, sizeByBias: r.sizeByBias }, kept ? { from: prev.id, map } : {});
     relayout();
     await writeRest(r, pool, mine);
   }
@@ -1100,23 +1163,52 @@ export function createPageView(deps) {
     // measured on the ones written now)
     Object.assign(r, { token: mine, halt: false, cancelled: false, dropped: false, start: performance.now(), kept: r.done, asked: 0, workers: pool.size });
     P.phase = 'writing'; followOn();
+    stayAwake();
     sync();
     schedule();
     await writeRest(r, pool, mine);
   }
 
+  // A piece that failed twice (the pool tried it on a second engine and replaced a dead one)
+  // goes back once into the queue, with its seed: when it comes, its ink is the ink it would
+  // have had.  It goes in a few pieces on (AGAIN_AFTER pieces an engine), not at the end: the
+  // pages and the pen stop at the first piece missing (pen.js: settledPieces), and at the end
+  // of a long text they would stand there for hours while the count went on.  The note says
+  // so at once.  Failing again, the run pauses at once, for the same reason (before, it went
+  // on with the other pieces and paused only once they were all written).
+  const AGAIN_NOTE = 'Ein paar Wörter haben nicht geklappt. Ich versuche sie gleich noch einmal.';
+  const AGAIN_AFTER = 2;
+
   /** The pieces of run r not written yet go to the engines; what is the case afterwards: a
    *  finished document, or a paused one (stopped, or an engine failed). */
   async function writeRest(r, pool, mine) {
     const jobs = [];
+    const attempt = (i, after) => writeChecked(pool, r, i, pieceSeed(r.seed, i, 0), false, after);
+    const current = () => mine === token && r === P.run && !r.cancelled;
+    r.again = 0;                  // pieces put back into the queue, still on their way
+    const settle = () => { if (--r.again === 0 && P.message === AGAIN_NOTE) note(''); };
     r.plan.pieces.forEach((p, i) => {
       if (r.written[i] || r.cancelled) return;
       r.asked++;
-      jobs.push(writeChecked(pool, r, i, pieceSeed(r.seed, i, 0), false).then((w) => {
+      jobs.push(attempt(i).catch((e) => {
+        if ((e && e.cancelled) || !current() || !pool.size) throw e;
+        console.error(e);
+        diagNote('Schreiben', `ein Stück ging zweimal nicht (${(e && e.message) || e}), es kommt gleich noch einmal (Seite)`);
+        r.again++;
+        note(AGAIN_NOTE);
+        return attempt(i, AGAIN_AFTER * pool.size).then((w) => { settle(); return w; }, (e2) => {
+          // failing again: paused now, with what is written so far (below: failed; its note
+          // takes the place of this one)
+          if (!(e2 && e2.cancelled) && current()) { r.again--; pool.cancel(); } else settle();
+          throw e2;
+        });
+      }).then((w) => {
         if (mine === token) watchStall(mine, pool);
         if (r !== P.run || r.version[i]) return;            // replaced meanwhile by a rewrite
+        // done: the pieces written, counted as they come (counting them all again for every
+        // piece took 4.3 s over a run of 400 000 characters)
+        if (!r.written[i]) r.done++;
         r.written[i] = w;
-        r.done = r.written.filter(Boolean).length;
         layouts().piece(r.id, i, w);
         // laid out once per frame, not once per piece, and in the layout worker: a five-page
         // document takes 14-23 ms (Node) to lay out, and 3-4 engines often finish within the
@@ -1150,6 +1242,7 @@ export function createPageView(deps) {
         if (r.prev.shown) { ({ doc: P.doc, order: P.order, settled: P.settled } = r.prev.shown); P.G = null; P.done.clear(); }
       }
       P.phase = 'idle';
+      letSleep();
       unfollow();
       P.stale = true;
       relayout();
@@ -1159,9 +1252,10 @@ export function createPageView(deps) {
       return;
     }
     if (failed) {
-      // A piece failed twice (the pool already retried it and replaced dead engines):
-      // stop, and start the next run with fresh engines.
+      // A piece failed twice, and again once put back (the pool already retried it and
+      // replaced dead engines): stop, and start the next run with fresh engines.
       console.error(failed.reason);
+      diagNote('Schreiben', `ein Stück ging auch beim neuen Versuch nicht (${(failed.reason && failed.reason.message) || failed.reason}), angehalten (Seite)`);
       pool.terminate();
       if (P.pool === pool) { P.pool = null; P.poolSha = null; }
       note('Beim Schreiben ist etwas schiefgegangen. Was bis dahin geschrieben ist, bleibt stehen.');
@@ -1171,6 +1265,7 @@ export function createPageView(deps) {
     if (r.prev) { layouts().drop(r.prev.id); r.prev = null; }
     r.ms = performance.now() - r.start;
     P.phase = 'idle';
+    letSleep();
     // with the pen, the view follows it to its end; stopped or failed: is the paint worker
     // still answering?  (paint-worker.js: ask)
     if (!engaged(r.pen)) { unfollow(); setTimeout(failed || r.cancelled ? () => painter.flush() : checkArrival, 300); }
@@ -1186,7 +1281,8 @@ export function createPageView(deps) {
    *  "Anhalten" is the way out. */
   function watchStall(mine, pool, wait = limit('stall', STALL_MS)) {
     clearTimeout(stallTimer);
-    if (P.stalled) { P.stalled = false; note(''); }
+    // the note before the stall comes back (a piece put back still on its way: writeRest)
+    if (P.stalled) { P.stalled = false; note(P.run && P.run.again > 0 ? AGAIN_NOTE : ''); }
     stallTimer = setTimeout(() => {
       if (mine !== token || P.phase !== 'writing') return;
       const quiet = Date.now() - pool.heard;
@@ -1258,8 +1354,12 @@ export function createPageView(deps) {
       const fresh = r.done - r.kept;
       if (fresh >= Math.min(r.asked, r.workers) && fresh > 0 && r.done < total) {
         const s = ((performance.now() - r.start) / fresh) * (total - r.done) / 1000;
+        // from 75 minutes on in hours, in the words of the training's time left (training/state.js:
+        // duration): a long text takes hours, and "noch etwa 390 Min." says little
+        const min = s / 60;
+        const left = min < 75 ? `${Math.max(1, Math.round(min))} Min.` : min < 105 ? 'eineinhalb Stunden' : min < 150 ? 'zwei Stunden' : `${Math.round(min / 60)} Stunden`;
         if (s < 50) parts.push([' · noch unter 1 Min.', true]);
-        else parts.push([' · noch ', true], ['etwa ', false], [`${Math.max(1, Math.round(s / 60))} Min.`, true]);
+        else parts.push([' · noch ', true], ['etwa ', false], [left, true]);
       }
       el.busyText.replaceChildren(...parts.map(([t, short]) => { const e = document.createElement('span'); e.textContent = t; if (!short) e.className = 'pg-long'; return e; }));
       el.fill.style.width = `${(100 * r.done) / total}%`;

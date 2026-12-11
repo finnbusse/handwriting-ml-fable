@@ -599,10 +599,17 @@ reloaded.
   engines work ahead of it); piece i always gets
   `pieceSeed(seed, i, version)`, so one worker and several write identical pages
   (tested). A rewrite goes ahead of the queue. A piece that fails is tried once
-  more; an engine whose worker died is replaced by a fresh one (at most `size`
-  times, then dropped), so one crash does not end the text (tested with a
-  worker that dies). If a piece fails twice the run stops and the next one
-  starts with new engines.
+  more; an engine whose worker died is replaced by a fresh one (at most
+  `size` + 1 times within 5 minutes, `RENEW_WINDOW_MS`, and `size` + 1 times
+  since a piece last came out, then dropped: over a run of hours a death now and
+  then is always made good, and a worker that dies on every piece, however
+  slowly, stops the run), so one crash does not end the text (tested with a
+  worker that dies). A piece that fails twice goes back once into the queue with
+  its seed (the same ink when it comes), 2 × `size` pieces on and not at the end,
+  as the pages stop at the first piece missing; the note says so at once ("Ein
+  paar Wörter haben nicht geklappt. Ich versuche sie gleich noch einmal."). If
+  it fails again the run stops at once (paused, as with "Anhalten") and the next
+  one starts with new engines (tested).
 - While writing, the pages show every piece from the start of the text up to
   the first unfinished one (`layoutDocument` stops there); the view follows the
   last line until the writer scrolls, and again once that line is back in view
@@ -617,7 +624,15 @@ reloaded.
   laid over the page (CSS `mix-blend-mode`), not drawn. The status reads
   "schreibt … 26 von 79 · Seite 2 · noch etwa 2 Min." with a bar; the time left
   is (time so far / pieces done) × pieces left, shown once every worker has
-  finished one piece. "Anhalten" stops all workers; what is written stays (below).
+  finished one piece; from 75 minutes on in hours, in the words of the
+  training's time left ("noch etwa eineinhalb Stunden", "noch etwa 7 Stunden").
+  While the workers write, the screen is kept on where the browser has a wake
+  lock (asked for again when the page is shown again; let go once nothing is
+  written). "Anhalten" stops all workers; what is written stays (below).
+  Anything that throws on the way (the parse or the plan of an odd text, a
+  worker that does not take the plan) says "Beim Schreiben ist etwas
+  schiefgegangen. Bitte versuch es noch einmal." and goes to Diagnose; the
+  button works again (tested).
 - The pen ("Schreiben zeigen", a switch in Erweitert, stored with the page settings
   as `animate`; on by default, off while the system asks for reduced motion and the
   writer has not switched it on). The pages show only what the pen has written, in

@@ -1345,6 +1345,271 @@ async function zoom(browser, server) {
   await ctx.close();
 }
 
+// ---------- the run: a piece that fails twice, an error on the way, the wake lock, a text of hours ----------
+
+/** Engines whose first n writes of a piece matching re fail (the engine answers with an error, as for a
+ *  piece it cannot write; the worker lives); every write of that piece is listed with its seed. */
+const FAILING_PIECE = (re, n) => `Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4 });
+{ const W = window.Worker;
+  window.__failLeft = ${n}; window.__writes = [];
+  window.Worker = class extends W {
+    constructor(u, o) { super(u, o); this.__url = String(u); }
+    postMessage(m, ...r) {
+      if (/engine/.test(this.__url) && m && m.type === 'write' && ${re}.test(m.text)) {
+        window.__writes.push(m.seed);
+        if (window.__failLeft > 0) { window.__failLeft--; setTimeout(() => this.onmessage && this.onmessage({ data: { type: 'error', id: m.id, message: 'simulated failure' } }), 30); return; }
+      }
+      return super.postMessage(m, ...r);
+    }
+  };
+}`;
+/** Every text the note line shows, in turn. */
+const NOTE_LOG = `window.__notes = [];
+addEventListener('DOMContentLoaded', () => { const n = document.getElementById('pg-note');
+  new MutationObserver(() => { if (!n.hidden && n.textContent && window.__notes[window.__notes.length - 1] !== n.textContent) window.__notes.push(n.textContent); })
+    .observe(n, { childList: true, characterData: true, subtree: true, attributes: true }); });`;
+/** A wake lock that counts (navigator.wakeLock), and document.visibilityState to be set (window.__vis). */
+const WAKE_LOCK = `{ const wake = window.__wake = { asked: 0, list: [], held: () => wake.list.filter((s) => !s.released).length };
+  window.__vis = 'visible';
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.__vis });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__vis !== 'visible' });
+  Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request: async (type) => {
+    wake.asked++;
+    const s = { type, released: false, release: async () => { s.released = true; }, addEventListener() {}, removeEventListener() {} };
+    wake.list.push(s);
+    return s;
+  } } }); }`;
+const NO_WAKE_LOCK = `Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: undefined });`;
+const simulated = (errors) => noErrors(errors).filter((e) => !/simulated/.test(e));
+const halted = (page) => L.until(async () => { const d = await dbg(page); return d.phase === 'idle' && !d.rewriting.length && (d.pen.paused || !d.pen.engaged) && !d.pen.cur; }, 60000, 100);
+
+/** A piece that fails twice goes back once into the queue with its seed: the note says so at once, the
+ *  pen goes on once it comes, and the pages are those of a run where nothing failed.  Failing again, the
+ *  run pauses, and "Fortsetzen" writes it.  No wake lock in this browser: all the same. */
+async function retryOnce(browser, server) {
+  const hf = await modelRepo();
+  const init = `${FIXED_DAY}\n${FAILING_PIECE('/Blumen/', 2)}\n${NOTE_LOG}\n${NO_WAKE_LOCK}`;
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init, dsf: 1 });
+  await ready(page);
+  await page.click('.gen-modes [data-mode="seite"]');
+  await page.fill('#pg-text', LETTER);
+  await writeSeeded(page);
+  await idle(page);
+  const d = await dbg(page);
+  const writes = await page.evaluate(() => window.__writes);
+  const notes = await page.evaluate(() => window.__notes);
+  const failing = d.pieces.findIndex((t) => /Blumen/.test(t));
+  const penned = new Set(d.pen.log.map((e) => e[2]));
+  L.check('a piece fails twice: put back once, with its seed, and written', failing >= 0 && writes.length >= 3 && writes[0] === writes[1] && writes[1] === writes[2], JSON.stringify(writes));
+  L.check('a piece fails twice: the note says so at once, and goes once it is written', notes.some((t) => /nicht geklappt.*gleich noch einmal/.test(t)) && (await page.isHidden('#pg-note')), JSON.stringify(notes));
+  L.check('a piece fails twice: the whole text is written, the pen went on past it', d.placed === d.total && d.done === d.total && !d.pen.paused && !d.pen.engaged && [...Array(d.total).keys()].every((i) => penned.has(i)), JSON.stringify({ placed: d.placed, done: d.done, total: d.total, failing, penned: [...penned] }));
+  L.check('a piece fails twice: Diagnose says so', /ein Stück ging zweimal nicht/.test(await page.evaluate(() => window.__hw.diag())));
+  const c1 = await canvasData(page, 0);
+
+  // the same text with the same seed, nothing failing: the same ink and pixels
+  await page.evaluate(() => { window.__failLeft = 0; window.__writes = []; });
+  await writeSeeded(page);
+  await idle(page);
+  const d2 = await dbg(page);
+  const c2 = await canvasData(page, 0);
+  L.check('a piece fails twice: the pages are those of a run where nothing failed', d2.seed === d.seed && JSON.stringify(d2.ink) === JSON.stringify(d.ink) && JSON.stringify(d2.words) === JSON.stringify(d.words) && c1.hash === c2.hash && c2.diff === 0, JSON.stringify([d.seed, d2.seed, c1.hash.slice(0, 8), c2.hash.slice(0, 8)]));
+
+  // failing once put back too: paused (the message as before), and "Fortsetzen" writes it
+  await page.evaluate(() => { window.__failLeft = 4; window.__writes = []; window.__notes = []; });
+  await writeSeeded(page);
+  await halted(page);
+  const d3 = await dbg(page);
+  const writes3 = await page.evaluate(() => window.__writes);
+  L.check('it fails once put back too: the run pauses, the message as before', writes3.length === 4 && d3.pen.paused && d3.done < d3.total && !d3.ink[failing] && /Beim Schreiben ist etwas schiefgegangen/.test(await page.textContent('#pg-note')) && (await page.textContent('#pg-write')).trim() === 'Fortsetzen', JSON.stringify({ writes: writes3.length, done: d3.done, total: d3.total, note: await page.textContent('#pg-note') }));
+  await page.click('#pg-write');
+  await idle(page);
+  const d4 = await dbg(page);
+  L.check('... and "Fortsetzen" writes it: the same pages', d4.placed === d4.total && JSON.stringify(d4.ink) === JSON.stringify(d.ink) && (await page.isHidden('#pg-note')), JSON.stringify({ placed: d4.placed, total: d4.total }));
+  L.check('retry: no page errors', simulated(errors).length === 0, simulated(errors).join(' | '));
+  await ctx.close();
+}
+
+/** Engines whose every write is held back ms (a slow device) and listed by its text; the first n writes
+ *  of a piece matching re fail (the worker lives). */
+const SLOW_FAILING = (re, n, ms) => `Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4 });
+{ const W = window.Worker;
+  window.__failLeft = ${n}; window.__order = [];
+  window.Worker = class extends W {
+    constructor(u, o) { super(u, o); this.__url = String(u); }
+    postMessage(m, ...r) {
+      if (/engine/.test(this.__url) && m && m.type === 'write') {
+        window.__order.push(m.text);
+        if (${re}.test(m.text) && window.__failLeft > 0) { window.__failLeft--; setTimeout(() => this.onmessage && this.onmessage({ data: { type: 'error', id: m.id, message: 'simulated failure' } }), 30); return; }
+        setTimeout(() => super.postMessage(m, ...r), ${ms});
+        return;
+      }
+      return super.postMessage(m, ...r);
+    }
+  };
+}`;
+
+/** A text of many pieces written slowly (three engines): a piece near its start that fails twice is
+ *  written again a few pieces on, not at the end of the queue, so the pages go on past it while the
+ *  rest is still being written (at the end of a long text they stood at it for hours while the count
+ *  went on).  Failing again, the run pauses at once, not once every other piece is written, and
+ *  "Fortsetzen" writes the same pages. */
+async function retrySoon(browser, server) {
+  const hf = await modelRepo();
+  const init = `${SLOW_FAILING('/^Birke$/', 2, 250)}\n${NOTE_LOG}\n${NO_WAKE_LOCK}`;
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init, dsf: 1 });
+  await ready(page);
+  await page.click('.gen-modes [data-mode="seite"]');
+  await setAnimate(page, false);
+  await page.fill('#pg-text', WORDS);
+  // what the pages hold while it is written: [pieces written, pieces on the pages]
+  const watch = () => page.evaluate(() => {
+    window.__seen = [];
+    const id = setInterval(() => {
+      const d = window.__hw.generate.pageDebug();
+      window.__seen.push([d.done, d.placed, d.total]);
+      if (d.phase === 'idle' && window.__seen.length > 20) clearInterval(id);
+    }, 40);
+  });
+  await watch();
+  await writeSeeded(page);
+  await idle(page);
+  const d = await dbg(page);
+  const order = await page.evaluate(() => window.__order);
+  const seen = await page.evaluate(() => window.__seen);
+  const notes = await page.evaluate(() => window.__notes);
+  const failing = d.pieces.indexOf('Birke');
+  const tries = order.map((t, k) => (t === 'Birke' ? k : -1)).filter((k) => k >= 0);
+  const before = tries.length === 3 ? order.slice(0, tries[2]).filter((t) => t !== 'Birke').length : -1;
+  L.check('a piece fails twice: written again a few pieces on, not at the end of the queue', failing === 1 && d.total >= 25 && tries.length === 3 && before >= 0 && before <= 16, JSON.stringify({ failing, total: d.total, tries, before }));
+  const past = seen.filter(([done, placed, total]) => placed > failing + 1 && done <= total - 4);
+  L.check('a piece fails twice: the pages go on past it while the rest is written', past.length > 0, JSON.stringify(seen.filter((x, k) => k % 5 === 0)));
+  L.check('a piece fails twice: the note says it comes again soon, and goes', notes.some((t) => /nicht geklappt.*gleich noch einmal/.test(t)) && (await page.isHidden('#pg-note')), JSON.stringify(notes));
+  L.check('a piece fails twice: the whole text written', d.placed === d.total && d.done === d.total && d.ink.every(Boolean), JSON.stringify({ placed: d.placed, done: d.done, total: d.total }));
+
+  // failing once put back too: paused at once, with most of the text still to write; "Fortsetzen" writes it
+  await page.evaluate(() => { window.__failLeft = 4; window.__order = []; window.__notes = []; });
+  await writeSeeded(page);
+  await halted(page);
+  const d3 = await dbg(page);
+  const tries3 = (await page.evaluate(() => window.__order)).filter((t) => t === 'Birke').length;
+  L.check('it fails once put back too: the run pauses at once, the message as before', tries3 === 4 && d3.seed === d.seed && d3.pen.paused && d3.done <= d3.total / 2 && !d3.ink[failing] && /Beim Schreiben ist etwas schiefgegangen/.test(await page.textContent('#pg-note')) && (await page.textContent('#pg-write')).trim() === 'Fortsetzen', JSON.stringify({ tries: tries3, done: d3.done, total: d3.total, note: await page.textContent('#pg-note') }));
+  L.check('... Diagnose says so', /ein Stück ging auch beim neuen Versuch nicht/.test(await page.evaluate(() => window.__hw.diag())));
+  await page.click('#pg-write');
+  await idle(page);
+  const d4 = await dbg(page);
+  L.check('... and "Fortsetzen" writes it: the pages of the run before', d4.placed === d4.total && JSON.stringify(d4.ink) === JSON.stringify(d.ink) && JSON.stringify(d4.words) === JSON.stringify(d.words) && (await page.isHidden('#pg-note')), JSON.stringify({ placed: d4.placed, total: d4.total }));
+  L.check('retry soon: no page errors', simulated(errors).length === 0, simulated(errors).join(' | '));
+  await ctx.close();
+}
+
+/** Something that throws on the way to writing (a text the plan cannot take, a worker that would not
+ *  take the plan) is said in the note and in Diagnose; "Schreiben" works again, the wake lock goes. */
+async function stopError(browser, server) {
+  const hf = await modelRepo();
+  const init = `${WAKE_LOCK}
+{ const mm = window.matchMedia.bind(window); window.__throwAt = null;
+  window.matchMedia = (q) => { if (q === window.__throwAt) throw new Error('simulated: no media'); return mm(q); };
+  const W = window.Worker; window.__throwStart = false;
+  window.Worker = class extends W {
+    postMessage(m, ...r) { if (window.__throwStart && m && m.op === 'start') throw new Error('simulated: plan not taken'); return super.postMessage(m, ...r); }
+  };
+}`;
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init, dsf: 1 });
+  await ready(page);
+  await page.click('.gen-modes [data-mode="seite"]');
+  await page.fill('#pg-text', LETTER);
+  const failedNote = () => L.until(async () => /etwas schiefgegangen/.test(await page.textContent('#pg-note')), 30000, 50).then(() => true, () => false);
+  const button = async () => (await page.isVisible('#pg-write')) && !(await page.isDisabled('#pg-write')) && (await page.isHidden('#pg-cancel')) ? (await page.textContent('#pg-write')).trim() : null;
+
+  // before anything changed (after the parse and the plan)
+  await page.evaluate(() => { window.__throwAt = '(pointer: coarse)'; });
+  await page.click('#pg-write');
+  const a = await failedNote();
+  await page.evaluate(() => { window.__throwAt = null; });
+  L.check('an error before writing begins: a note, idle, "Schreiben" works', a && (await dbg(page)).phase === 'idle' && (await button()) === 'Schreiben', await page.textContent('#pg-note'));
+  L.check('an error before writing begins: Diagnose has it', /Schreiben \(Seite\): Error: simulated: no media/.test(await page.evaluate(() => window.__hw.diag())));
+
+  // once writing began (the layout worker does not take the plan)
+  await page.evaluate(() => { window.__throwStart = true; window.__wake.asked = 0; });
+  await page.click('#pg-write');
+  const b = await failedNote();
+  await page.evaluate(() => { window.__throwStart = false; });
+  await page.waitForTimeout(300);
+  const wb = await page.evaluate(() => ({ asked: window.__wake.asked, held: window.__wake.held() }));
+  L.check('an error once writing began: idle, nothing running, the wake lock let go', b && (await dbg(page)).phase === 'idle' && (await button()) === 'Schreiben' && wb.asked === 1 && wb.held === 0, JSON.stringify(wb));
+
+  // and then written as ever, the screen kept on while it is
+  await page.click('#pg-write');
+  const held = await L.until(async () => (await dbg(page)).phase === 'writing' && (await page.evaluate(() => window.__wake.held())) === 1, 30000, 20).then(() => true, () => false);
+  await idle(page);
+  const d = await dbg(page);
+  const wc = await page.evaluate(() => ({ asked: window.__wake.asked, held: window.__wake.held() }));
+  L.check('afterwards the text is written as ever', d.placed === d.total && d.total >= 4 && (await page.isHidden('#pg-note')), JSON.stringify({ placed: d.placed, total: d.total, note: await page.textContent('#pg-note') }));
+  L.check('wake lock: held while writing, let go once written', held && wc.asked === 2 && wc.held === 0, JSON.stringify(wc));
+  L.check('errors on the way: no other page errors', simulated(errors).length === 0, simulated(errors).join(' | '));
+  await ctx.close();
+}
+
+/** A text of 400 000 characters, ten times what the field took (about 22 000 pieces; one engine, each
+ *  piece held back 1.5 s, so the run would take most of a day): writing starts, the time left is said
+ *  in hours, the screen is kept on (asked for again when the page is shown again), and "Anhalten"
+ *  pauses it at once with the count of what is written. */
+const TEXT_400K = (() => {
+  const words = 'Am Morgen gingen wir durch den stillen Wald hinunter zum See und sahen die ersten Boote auf dem Wasser treiben'.split(' ');
+  let s = '', k = 0;
+  while (s.length < 400000) { const line = []; for (let j = 0; j < 11; j++) line.push(words[(k++ * 7) % words.length]); s += `${line.join(' ')}${k % 88 === 0 ? '.\n\n' : '.\n'}`; }
+  return s.slice(0, 400000);
+})();
+async function longRun(browser, server) {
+  const hf = await modelRepo();
+  const init = `${WAKE_LOCK}
+Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 2 });
+{ const W = window.Worker;
+  window.Worker = class extends W {
+    constructor(u, o) { super(u, o); this.__url = String(u); }
+    postMessage(m, ...r) { if (/engine/.test(this.__url) && m && m.type === 'write') { setTimeout(() => super.postMessage(m, ...r), 1500); return; } return super.postMessage(m, ...r); }
+  };
+}`;
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init, dsf: 1 });
+  await ready(page);
+  await page.click('.gen-modes [data-mode="seite"]');
+  await page.evaluate((t) => { const e = document.getElementById('pg-text'); e.value = t; e.dispatchEvent(new Event('input')); }, TEXT_400K);
+  const t0 = Date.now();
+  await page.click('#pg-write');
+  await page.waitForSelector('#pg-cancel:not([hidden])', { timeout: 120000 });
+  const startS = (Date.now() - t0) / 1000;
+  let status = '';
+  const hours = await L.until(async () => { status = await page.textContent('#pg-busy-text'); return /· noch etwa (eineinhalb|zwei|\d+) Stunden$/.test(status); }, 120000, 250).then(() => true, () => false);
+  const short = await page.evaluate(() => [...document.querySelectorAll('#pg-busy-text span')].filter((e) => !e.classList.contains('pg-long')).map((e) => e.textContent).join(''));
+  L.check(`400 000 characters: writing starts (${startS.toFixed(1)} s) and the time left is in hours`, hours && startS < 120, status);
+  L.check('400 000 characters: on a phone the time left without "etwa"', /^\d+ von \d+ · noch (eineinhalb|zwei|\d+) Stunden$/.test(short), short);
+
+  // the screen kept on; hidden, the browser lets the lock go, and shown again it is asked for again
+  const w1 = await page.evaluate(() => ({ asked: window.__wake.asked, held: window.__wake.held() }));
+  await page.evaluate(() => {
+    window.__vis = 'hidden';
+    for (const s of window.__wake.list) s.released = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.__vis = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(300);
+  const w2 = await page.evaluate(() => ({ asked: window.__wake.asked, held: window.__wake.held() }));
+  L.check('wake lock: held while writing, asked for again once the page is shown again', w1.asked === 1 && w1.held === 1 && w2.asked === 2 && w2.held === 1, JSON.stringify([w1, w2]));
+
+  // "Anhalten": paused at once, the lock let go, the count is what is written
+  const t1 = Date.now();
+  await page.click('#pg-cancel');
+  const stopped = await L.until(async () => /^Angehalten · \d+ von \d+$/.test(await page.textContent('#pg-info')), 60000, 100).then(() => true, () => false);
+  const stopS = (Date.now() - t1) / 1000;
+  const w3 = await page.evaluate(() => ({ asked: window.__wake.asked, held: window.__wake.held() }));
+  L.check(`400 000 characters: "Anhalten" pauses (${stopS.toFixed(1)} s), the wake lock let go`, stopped && stopS < 60 && w3.held === 0, `${await page.textContent('#pg-info')} ${JSON.stringify(w3)}`);
+  const d = await dbg(page);
+  L.check('400 000 characters: the count is the pieces written', d.total > 20000 && d.done > 0 && d.done === d.ink.filter(Boolean).length && (await page.textContent('#pg-info')) === `Angehalten · ${d.done} von ${d.total}`, JSON.stringify({ done: d.done, total: d.total }));
+  L.check('400 000 characters: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
+  await ctx.close();
+}
+
 /** The round arrow back to the pen: there while the writer has scrolled the pen out of view,
  *  pointing to it; a tap brings the view to the pen and it follows again; gone when paused. */
 async function liveArrow(browser, server) {
@@ -1677,6 +1942,8 @@ async function pacing(browser, server) {
       2: [[table, unwrap, plainSame, penSwitch, phoneDark, zoom], [pause, update, liveArrow, pacing]],
       3: [[longPages]],
     };
+    // the run of hours (PAGE_GROUP=run; a group of its own, as 1 and 2 are near their 300 s)
+    GROUPS.run = [[retryOnce, stopError], [longRun, retrySoon]];
     const group = process.env.PAGE_GROUP;
     if (group && !GROUPS[group]) throw new Error(`PAGE_GROUP: ${Object.keys(GROUPS).join(' or ')}`);
     const lane = async (parts) => {
