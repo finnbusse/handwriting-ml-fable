@@ -336,11 +336,13 @@ const set7 = { paper: 'liniert', seed: 7, bias: 0.4 };
 globalThis.self = globalThis;
 const workers = [];
 class FakeWorker {
-  constructor() { this.runs = new Map(); this.hang = FakeWorker.hang; this.served = 0; this.skipped = 0; this.head = null; workers.push(this); }
+  constructor() { this.runs = new Map(); this.hang = FakeWorker.hang; this.broken = FakeWorker.broken; this.served = 0; this.skipped = 0; this.head = null; workers.push(this); }
   postMessage(m) {
     const data = structuredClone(m);
     setTimeout(() => {
       if (this.dead || (this.hang && data.op === 'layout')) return;
+      // broken: a layout fails at once (the worker's error event)
+      if (this.broken && data.op === 'layout') { if (this.onerror) this.onerror({ message: 'test: broken' }); return; }
       const out = serve(this.runs, data);
       if (!out) return;
       this.served++;
@@ -353,7 +355,7 @@ class FakeWorker {
   }
   terminate() { this.dead = true; }
 }
-FakeWorker.hang = false; FakeWorker.delay = 0;
+FakeWorker.hang = false; FakeWorker.broken = false; FakeWorker.delay = 0;
 globalThis.Worker = FakeWorker;
 const until = (p, ms) => Promise.race([p, new Promise((res) => setTimeout(() => res('timeout'), ms))]);
 // what the layout is when done here from scratch (as pen.js's layoutRun)
@@ -432,30 +434,87 @@ const bytes = (res) => {
   FakeWorker.hang = false;
 }
 {
-  // a big one (more than 3 000 pieces): a new worker gets the run again and answers; nothing
-  // is laid out here
+  // a big one (more than 3 000 pieces) whose worker stops answering: a new worker gets the
+  // run again and answers; nothing is laid out here
   workers.length = 0;
-  FakeWorker.hang = true;
   const p = planDocument(longText(80000).replace(/^\|.*$/gm, ''), (x) => model.normalize(x)), ink = p.pieces.map(inkOf), N = p.pieces.length;
   const L = createLayouts();
   L.start(7, p, opts);
-  ink.forEach((w, i) => { if (i < N - 9) L.piece(7, i, w); });
-  const first = L.layout(7, set7);
-  FakeWorker.hang = false;           // the next worker answers
-  const got = await until(first, 20000);
+  ink.forEach((w, i) => { if (i < 40) L.piece(7, i, w); });
+  await L.layout(7, set7, { writing: true });         // it has answered: it runs here
+  workers[0].hang = true;
+  ink.forEach((w, i) => { if (i >= 40 && i < N - 9) L.piece(7, i, w); });
+  const got = await until(L.layout(7, set7, { writing: true }), 20000);
   const part = ink.map((w, i) => (i < N - 9 ? w : undefined));
   check(N > 3000 && workers.length === 2 && workers[1].served >= 1 && L.offThread && bytes(got) === bytes(direct(p, part, set7)), `a big document without an answer: a new worker lays it out (${N} pieces, ${workers.length} workers)`);
-  // that one never answers either, nor the one after: no layout while pieces are missing, the
-  // whole document once all are there
-  FakeWorker.hang = true;
-  workers[1].hang = true;
-  const none = await until(L.layout(7, set7), 20000);
-  check(none === null && workers.length === 3 && !L.offThread, `no worker answers a big document: not laid out here while pieces are missing (${bytes(none).slice(0, 40)}, ${workers.length} workers)`);
-  ink.forEach((w, i) => { if (i >= N - 9) L.piece(7, i, w); });
-  const all = await until(L.layout(7, set7), 60000);
-  check(bytes(all) === bytes(direct(p, ink, set7)), 'every piece written: laid out here once');
-  FakeWorker.hang = false;
+  // that one fails, and so do the two after it (a worker that answered starts the count of
+  // new ones again): not laid out here while it is written and pieces are missing
+  FakeWorker.broken = true;
+  workers[1].broken = true;
+  const none = await until(L.layout(7, set7, { writing: true }), 20000);
+  check(none === null && workers.length === 4 && !L.offThread, `no worker answers a big document: not laid out here while it is written (${bytes(none).slice(0, 40)}, ${workers.length} workers)`);
+  // the run stops with pieces missing (Anhalten, an engine failed twice): laid out here, and
+  // again for a rewrite while it stands
+  const halted = await until(L.layout(7, set7), 20000);
+  check(bytes(halted) === bytes(direct(p, part, set7)) && halted.doc.placed === N - 9, `stopped with pieces missing: laid out here (${halted && halted.doc.placed} of ${N - 9} written)`);
+  const re = inkOf({ text: p.pieces[3].text }); re.words[0].x1 *= 1.25; part[3] = re; L.piece(7, 3, re);
+  const again = await until(L.layout(7, set7), 20000);
+  check(bytes(again) === bytes(direct(p, part, set7)), 'a rewrite while stopped: laid out here');
+  check(await until(L.layout(7, set7, { writing: true }), 20000) === null, 'written on ("Fortsetzen"): not laid out here while pieces are missing');
+  ink.forEach((w, i) => { if (i >= N - 9) { part[i] = w; L.piece(7, i, w); } });
+  const all = await until(L.layout(7, set7, { writing: true }), 60000);
+  check(bytes(all) === bytes(direct(p, part, set7)) && workers.length === 4, 'every piece written: laid out here once');
+  FakeWorker.broken = false;
+}
+{
+  // a worker that never answers (one that does not load): no new one, every layout here as
+  // before, a big document too, while it is written
+  workers.length = 0;
+  FakeWorker.broken = true;
+  const p = planDocument(longText(80000).replace(/^\|.*$/gm, ''), (x) => model.normalize(x)), ink = p.pieces.map(inkOf), N = p.pieces.length;
+  const L = createLayouts();
+  L.start(8, p, opts);
+  const part = ink.map((w, i) => (i < N - 9 ? w : undefined));
+  part.forEach((w, i) => { if (w) L.piece(8, i, w); });
+  const got = await until(L.layout(8, set7, { writing: true }), 20000);
+  const got2 = await until(L.layout(8, set7, { writing: true }), 20000);
+  check(bytes(got) === bytes(direct(p, part, set7)) && bytes(got2) === bytes(got) && workers.length === 1 && !L.offThread && decisions().layout.value === 'direkt', `no worker has answered: a big document laid out here while written (${workers.length} workers, ${decisions().layout.value})`);
+  FakeWorker.broken = false;
+}
+{
+  // a new worker that answers starts the count again: three failures of a big document, each
+  // with a new worker that answers, lay it out in a worker each time
+  workers.length = 0;
+  const p = planDocument(longText(80000).replace(/^\|.*$/gm, ''), (x) => model.normalize(x)), ink = p.pieces.map(inkOf), N = p.pieces.length;
+  const L = createLayouts();
+  L.start(9, p, opts);
+  const part = [], upTo = (k) => 3100 + Math.floor((k * (N - 9 - 3100)) / 3);
+  let ok = 0;
+  for (let k = 0; k < 4; k++) {
+    for (let i = k ? upTo(k - 1) : 0; i < upTo(k); i++) { part[i] = ink[i]; L.piece(9, i, ink[i]); }
+    if (k) workers[workers.length - 1].broken = true;
+    const got = await until(L.layout(9, set7, { writing: true }), 20000);
+    if (got && bytes(got) === bytes(direct(p, part, set7))) ok++;
+  }
+  check(ok === 4 && workers.length === 4 && L.offThread && workers[3].served >= 1, `failures far apart: a new worker each time (${workers.length} workers, ${ok} of 4 rounds as here)`);
   self.HW_TEST_LIMITS = undefined;
+}
+{
+  // a line in parts: every part of it is laid out, also after one stopped at a missing piece,
+  // and doc.stats counts what is cut there; a piece of it coming is never skipped
+  const src = 'Erster Absatz mit Text hier und da.\n\nZweiter Absatz auch mit Text.\n\nLinks steht das {rechts} A -> B C D E F\n\nNoch ein Absatz am Ende.';
+  const p = planDocument(parseMarkup(src, 'markdown'), (x) => x), N = p.pieces.length;
+  const k = p.lines.findIndex((l) => l.parts), its = p.lines[k].items.filter((it) => it.piece !== undefined);
+  const f = its[0].piece, g = its.find((it) => it.piece !== f && p.pieces[it.piece].cuts).piece;
+  const one = (pl) => { const w = inkOf({ text: pl.text.replace(/ /g, '_') }); w.text = pl.text; w.words[0].text = pl.text; return w; };   // written as one word
+  const runs = new Map(), have = [];
+  serve(runs, { op: 'start', id: 1, plan: p, opts, from: null, map: null });
+  for (let i = 0; i < N; i++) if (i !== f && i !== g) { have[i] = inkOf(p.pieces[i]); serve(runs, { op: 'piece', id: 1, i, w: have[i] }); }
+  const a = serve(runs, { op: 'layout', id: 1, seq: 1, settings: set7 });
+  have[g] = one(p.pieces[g]); serve(runs, { op: 'piece', id: 1, i: g, w: have[g] });
+  const b = serve(runs, { op: 'layout', id: 1, seq: 2, settings: set7 });
+  const d = direct(p, have, set7).doc;
+  check(b.msg.doc !== a.msg.doc && JSON.stringify(b.msg.doc.stats) === JSON.stringify(d.stats) && d.stats.cut + d.stats.uncut > 0, `a piece of a line in parts: laid out, not the answer before (stats ${JSON.stringify(b.msg.doc.stats)})`);
 }
 
 console.log(JSON.stringify({ pieces: plan.pieces.length, write_ms: Math.round(writeMs), pages_long: full.pages.length, sd_before: +sd(est).toFixed(3), sd_after: +sd(after).toFixed(3), failures }));

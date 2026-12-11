@@ -725,10 +725,13 @@ reloaded.
   unreadable message or leaves a layout unanswered past its deadline: 15 s, ten times
   the run's last answered round or 2 ms a piece, whichever is longest, since a layout
   costs what the document holds: 40 000 characters with lists, boxes and tables, 2 218
-  pieces, 280-350 ms in Node; 400 000, 22 149 pieces, 1.4-2 s). After a failure, a document
-  of more than 3 000 pieces is not laid out on the page while it is written: a new worker gets the
-  runs again (plan, every piece the page holds, letter size), twice; after that it is
-  laid out on the page only once every piece is written. The plan goes over once per run, each piece as it is written; the
+  pieces, 280-350 ms in Node; 400 000, 22 149 pieces, 1.4-2 s). After a failure of a worker
+  that has answered, a document of more than 3 000 pieces is not laid out on the page while it
+  is written: a new worker gets the runs again (plan, every piece the page holds, letter size),
+  up to twice in a row (one that answers starts the count again); after that it is laid out on
+  the page only while it is not written (every piece in, stopped, an engine failed), the pages
+  shown while it is written staying as they are. A worker that fails before it ever answered
+  (one that does not load) counts as none: every layout on the page, as before. The plan goes over once per run, each piece as it is written; the
   layout (at most one at a time, again afterwards if pieces came meanwhile) returns the
   document, the pen's order and the settled count; a page that came out as before is
   not sent again (the page keeps its object, so nothing about it is worked out again;
@@ -762,7 +765,7 @@ reloaded.
   the earlier app in two looks. A document is laid out again at most once per frame
   while pieces arrive, not once per piece, and a round starts no sooner than the last
   one took after it ended (a long document's rounds no longer keep a core busy beside
-  the engines; the round after the last piece is not held back); with or without the pen, a plain text, a
+  the engines; the round after the last piece is not held back, tested); with or without the pen, a plain text, a
   document with marks and a table give the same canvas and PDF bytes as the earlier
   app (the document with marks compared drawn whole, tested).
 - Formatierung (`js/generate/format-help.js`): a quiet button under the Seite text field

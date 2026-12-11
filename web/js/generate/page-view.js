@@ -177,7 +177,9 @@ export function createPageView(deps) {
     const wait = now || !pacing(r) ? 0 : roundEnd + Math.max(FRAME_MS, roundMs) - performance.now();
     if (wait > 0) { pace = setTimeout(() => { pace = 0; P.laying = false; P.again = false; relayout(true); }, wait); return; }
     const asked = P.posted, t0 = performance.now();
-    layouts().layout(r.id, docSettings()).then((res) => {
+    // writing: with no layout worker left, a big document is laid out again once it is not
+    // (pen.js: direct); a stop, a failed engine and the end of the run each ask again
+    layouts().layout(r.id, docSettings(), { writing: P.phase === 'writing' }).then((res) => {
       P.laying = false;
       roundEnd = performance.now(); roundMs = roundEnd - t0;
       if (res && r === P.run) applyLayout(r, res, asked);

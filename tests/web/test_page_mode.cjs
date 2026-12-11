@@ -1568,6 +1568,98 @@ async function longPages(browser, server) {
   await ctx.close();
 }
 
+// The layout worker's answers delayed by `delay` ms, or (window.__layManual) held until the
+// test gives them (__layDeliver); its messages logged (__lay: piece, layout, answer with the
+// page's time).  One engine; its result for each text in `hold` held until __engRelease(text).
+const PACED = (hold, delay) => `Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 2 });
+self.HW_TEST_LIMITS = { layout: 120000 };
+{ const W = window.Worker, hold = new Set(${JSON.stringify(hold)});
+  window.__lay = []; window.__layManual = false; window.__layHeld = []; window.__eng = new Map();
+  window.__layDeliver = () => { const f = window.__layHeld.shift(); if (f) f(); return !!f; };
+  window.__engRelease = (t) => { const f = window.__eng.get(t); if (f) { window.__eng.set(t, null); f(); } };
+  window.Worker = class extends W {
+    constructor(u, o) { super(u, o); this.__url = String(u); }
+    postMessage(m, t) {
+      if (/pen[.]js/.test(this.__url) && m && (m.op === 'layout' || m.op === 'piece')) window.__lay.push({ op: m.op, i: m.i, t: performance.now() });
+      return t === undefined ? super.postMessage(m) : super.postMessage(m, t);
+    }
+    set onmessage(f) {
+      if (!f) { super.onmessage = f; return; }
+      if (/pen[.]js/.test(this.__url)) {
+        super.onmessage = (e) => {
+          const go = () => { window.__lay.push({ op: 'answer', t: performance.now() }); f(e); };
+          if (window.__layManual) window.__layHeld.push(go); else setTimeout(go, ${delay});
+        };
+      } else if (/engine/.test(this.__url)) {
+        super.onmessage = (e) => {
+          const t = e.data && e.data.type === 'done' && e.data.result ? e.data.result.text : null;
+          if (t !== null && hold.has(t) && !window.__eng.has(t)) { window.__eng.set(t, () => f(e)); return; }
+          f(e);
+        };
+      } else super.onmessage = f;
+    }
+  };
+}`;
+const PACE_TEXT = WORDS.split('\n').slice(0, 10).join('\n');
+
+/** Layout rounds while pieces arrive (page-view.js relayout): one at a time; the next one
+ *  waits as long as the last took; a piece after a quiet spell, and the last piece while the
+ *  next round waits its turn, are laid out at once. */
+async function pacing(browser, server) {
+  const hf = await modelRepo();
+  const hold = PACE_TEXT.split('\n').slice(-3);
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init: PACED(hold, 1000), dsf: 1 });
+  await ready(page);
+  await page.click('.gen-modes [data-mode="seite"]');
+  await page.fill('#pg-text', PACE_TEXT);
+  await page.click('#pg-write');
+  const log = () => page.evaluate(() => window.__lay.slice());
+  const now = () => page.evaluate(() => performance.now());
+  const held = (t) => page.evaluate((x) => typeof window.__eng.get(x) === 'function', t);
+  const release = (t) => page.evaluate((x) => window.__engRelease(x), t);
+  const of = (lg, op, i) => lg.filter((e) => e.op === op && (i === undefined || e.i === i));
+  const after = (lg, op, t) => lg.find((e) => e.op === op && e.t > t);
+  // the pieces before the held ones laid out, every round answered, none for 3.5 s
+  const quiet = async () => {
+    const lg = await log(), t = await now(), asks = of(lg, 'layout'), ans = of(lg, 'answer'), pcs = of(lg, 'piece');
+    return pcs.length === 7 && asks.length === ans.length && asks[asks.length - 1].t > pcs[pcs.length - 1].t && t - ans[ans.length - 1].t > 3500;
+  };
+  await L.until(async () => (await held(hold[0])) && (await quiet()), 180000, 200);
+  await page.evaluate(() => { window.__layManual = true; });
+  // a piece after a quiet spell: its round at once (round A, held by the test)
+  await release(hold[0]);
+  await L.until(async () => of(await log(), 'piece', 7).length && after(await log(), 'layout', of(await log(), 'piece', 7)[0].t - 1), 20000, 50);
+  let lg = await log();
+  const p7 = of(lg, 'piece', 7)[0], askA = after(lg, 'layout', p7.t - 1);
+  L.check('pacing: a piece after a quiet spell is laid out at once', askA.t - p7.t < 1500, JSON.stringify([p7.t, askA.t]));
+  // the next piece while A runs: asked for again, A still the only round
+  await L.until(async () => (await held(hold[1])) && (await now()) - askA.t > 4000, 120000, 100);
+  await release(hold[1]);
+  await L.until(async () => (await held(hold[2])) && of(await log(), 'piece', 8).length > 0, 120000, 100);
+  await page.waitForTimeout(300);
+  lg = await log();
+  L.check('pacing: one round at a time', !after(lg, 'layout', askA.t), JSON.stringify(lg.slice(-4)));
+  // A answers: the next round waits about as long as A took (4 s and more)
+  await page.evaluate(() => window.__layDeliver());
+  const tAns = of(await log(), 'answer').pop().t;
+  await page.waitForTimeout(800);
+  lg = await log();
+  L.check('pacing: while pieces arrive, the next round waits as long as the last one took', !after(lg, 'layout', askA.t), JSON.stringify(lg.slice(-4)));
+  // the last piece comes while that round waits its turn: it starts at once, not when the wait is over
+  await release(hold[2]);
+  await L.until(async () => of(await log(), 'piece', 9).length > 0, 60000, 50);
+  await L.until(async () => !!after(await log(), 'layout', tAns), 15000, 50).catch(() => {});
+  lg = await log();
+  const p9 = of(lg, 'piece', 9)[0], askB = after(lg, 'layout', tAns), waited = askB ? askB.t - p9.t : null;
+  L.check('pacing: the round after the last piece does not wait', !!askB && waited < 1500, JSON.stringify({ waited, sinceAnswer: askB && askB.t - tAns, roundA: tAns - askA.t }));
+  await page.evaluate(() => { window.__layManual = false; while (window.__layDeliver()); });
+  await idle(page);
+  const d = await dbg(page);
+  L.check('pacing: every piece laid out', d.done === 10 && d.total === 10 && d.placed === 10, JSON.stringify({ done: d.done, total: d.total, placed: d.placed }));
+  L.check('pacing: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
+  await ctx.close();
+}
+
 (async () => {
   const server = await L.start();
   const browser = await L.launch();
@@ -1582,7 +1674,7 @@ async function longPages(browser, server) {
     // paint worker busy for 40 s) runs on its own.
     const GROUPS = {
       1: [[tablet, workersAgree, robustness, rich], [penWrites, penSlow, followBack]],
-      2: [[table, unwrap, plainSame, penSwitch, phoneDark, zoom], [pause, update, liveArrow]],
+      2: [[table, unwrap, plainSame, penSwitch, phoneDark, zoom], [pause, update, liveArrow, pacing]],
       3: [[longPages]],
     };
     const group = process.env.PAGE_GROUP;

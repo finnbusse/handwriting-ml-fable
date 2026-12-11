@@ -24,9 +24,12 @@ import { decide, note, limit } from '../diag.js';
 // laid out here from then on, and so is every layout after it, as before.  A bigger one is
 // not laid out here while it is written (seconds a round, holding the page, round after
 // round): a new worker is started and given the runs again (start and every piece the page
-// holds), RESPAWNS times; after that only a document with every piece written is laid out
-// here, once, and the pages shown meanwhile stay as they are.  Where no module worker starts
-// at all, every layout runs here, as before.
+// holds), up to RESPAWNS times in a row (a worker that answers starts the count again);
+// after that a big document is laid out here only while it is not being written (every
+// piece written, stopped, an engine failed, a rewrite or another paper while paused), and
+// the pages shown while it is written stay as they are.  Where no module worker starts at
+// all, or none has answered yet when it fails (one that does not load), every layout runs
+// here, as before.
 const LAYOUT_MS = 15000, LAYOUT_ROUNDS = 10, LAYOUT_PIECE_MS = 2;
 const BIG_PIECES = 3000, RESPAWNS = 2;
 
@@ -220,7 +223,7 @@ export function settledPieces(plan, written, fixed, doc = null) {
 const newRun = (plan, opts, written = [], typical = undefined) => {
   let count = 0;
   for (const w of written) if (w) count++;
-  return { plan, opts, written, count, typical, sent: [], orders: [], pieces: null, ms: 0, dirty: new Set(), last: null, labels: null };
+  return { plan, opts, written, count, typical, sent: [], orders: [], pieces: null, ms: 0, dirty: new Set(), last: null, reach: null };
 };
 
 /** Lay out a run (the typical size fixed once the first FIRST_PIECES pieces are there, then
@@ -334,17 +337,19 @@ function pack(r, { doc, order, settled, fixed }) {
 
 /** Nothing the layout of run r reads came since its last one, which is then its layout now:
  *  the same settings and letter size, the first piece missing then still missing, and every
- *  piece that came meanwhile after it (the layout stops at it) and no number label (a
- *  numbered list's text column follows all of its labels written).  Pieces coming out of
- *  order, a third to a half of them in a shuffled text. */
+ *  piece that came meanwhile after it (the layout stops at it) and none it reads past that
+ *  stop (reach): a number label (a numbered list's text column follows all of its labels
+ *  written) and a piece of a line in parts (every part of it is laid out, also after one
+ *  stopped; doc.stats counts what is cut in them).  Pieces coming out of order, a third to
+ *  a half of them in a shuffled text. */
 function unchanged(r, key) {
   const was = r.last;
   if (!was || was.key !== key || r.typical === undefined || r.typical !== was.typical || r.written[was.f]) return false;
-  if (!r.labels) {
-    r.labels = new Set();
-    for (const line of r.plan.lines || []) for (const it of line.items || []) if (it.label) r.labels.add(it.piece);
+  if (!r.reach) {
+    r.reach = new Set();
+    for (const line of r.plan.lines || []) for (const it of line.items || []) if (it.piece !== undefined && (it.label || line.parts)) r.reach.add(it.piece);
   }
-  for (const i of r.dirty) if (i <= was.f || r.labels.has(i)) return false;
+  for (const i of r.dirty) if (i <= was.f || r.reach.has(i)) return false;
   return true;
 }
 
@@ -386,8 +391,10 @@ export function serve(runs, m) {
 export function createLayouts() {
   const runs = new Map();          // id -> the run here too: the fallback, the kept pieces of an update, a new worker's start
   const last = new Map();          // id -> { pages, orders, pieces } of the last answer
-  const waiting = new Map();       // seq -> { resolve, id, settings, timer, at }
-  let worker = null, seq = 0, respawns = 0, gone = false, spawnable = false;
+  const waiting = new Map();       // seq -> { resolve, id, settings, writing, timer, at }
+  // respawns: workers started again in a row, none of them answering yet; proven: a worker
+  // has answered (else one that fails is one that does not run here: no new one)
+  let worker = null, seq = 0, respawns = 0, gone = false, spawnable = false, proven = false;
   const local = (id, settings) => layoutRun(runs.get(id), settings);
   const big = (r) => r.count > BIG_PIECES;
   const anyBig = () => { for (const r of runs.values()) if (big(r)) return true; return false; };
@@ -402,6 +409,7 @@ export function createLayouts() {
   const answer = (e) => {
     const m = e.data, w = waiting.get(m.seq), r = runs.get(m.id);
     if (w) { waiting.delete(m.seq); clearTimeout(w.timer); }
+    proven = true; respawns = 0;
     if (m.gone || !r) { if (w) w.resolve(null); return; }
     // what the page holds already: the pages, orders and pieces of the last answer, the plan
     const prev = last.get(m.id) || { pages: [], orders: [], pieces: [] };
@@ -449,17 +457,18 @@ export function createLayouts() {
     quit();
     gone = true;
     decide('layout', 'direkt', why);
-    for (const [s, w] of waiting) { waiting.delete(s); clearTimeout(w.timer); w.resolve(direct(w.id, w.settings)); }
+    for (const [s, w] of waiting) { waiting.delete(s); clearTimeout(w.timer); w.resolve(direct(w.id, w.settings, w.writing)); }
   };
-  // laid out here: a big document only once every piece is written
-  const direct = (id, settings) => {
+  // laid out here: a big document only while it is not being written or has every piece
+  const direct = (id, settings, writing) => {
     const r = runs.get(id);
     if (!r) return null;
-    return big(r) && r.count < r.plan.pieces.length ? null : local(id, settings);
+    return writing && big(r) && r.count < r.plan.pieces.length ? null : local(id, settings);
   };
   const fail = (why) => {
     if (!worker) return;
-    if (!anyBig()) fallback(why);
+    if (!proven) { spawnable = false; fallback(why); }      // none has answered: none runs here
+    else if (!anyBig()) fallback(why);
     else if (respawns < RESPAWNS) respawn(why);
     else giveUp(why);
   };
@@ -486,16 +495,19 @@ export function createLayouts() {
       if (worker) worker.postMessage({ op: 'piece', id, i, w });
     },
     written: (id) => (runs.get(id) || { written: [] }).written,
-    layout(id, settings) {
+    /** The run laid out with these settings: { doc, order, settled, fixed }, or null.
+     *  writing: pieces of it still arrive; then, with no worker left for a big document,
+     *  null until it is no longer written (the pages shown stay as they are). */
+    layout(id, settings, { writing = false } = {}) {
       const r = runs.get(id);
       if (!r) return Promise.resolve(null);
       // laid out here after a fallback, the document has grown big: a worker again
       if (!worker && !gone && spawnable && big(r)) {
         if (respawns < RESPAWNS) respawn('groß geworden'); else gone = true;
       }
-      if (!worker) return Promise.resolve(gone ? direct(id, settings) : local(id, settings));
+      if (!worker) return Promise.resolve(gone ? direct(id, settings, writing) : local(id, settings));
       return new Promise((resolve) => {
-        const s = ++seq, w = { resolve, id, settings, timer: 0, at: 0 };
+        const s = ++seq, w = { resolve, id, settings, writing, timer: 0, at: 0 };
         waiting.set(s, w);
         post(s, w);
       });
