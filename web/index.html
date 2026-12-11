@@ -426,6 +426,18 @@
         </div>
       </section>
 
+      <section class="group" aria-labelledby="g-ai">
+        <h2 id="g-ai">Texte mit KI vorbereiten</h2>
+        <div class="row">
+          <p>Eine Anweisung für ChatGPT, Claude &amp; Co.: Füge sie vor deine Bitte ein, dann kommt ein Text zurück, den die Seite so gut wie möglich in deiner Schrift schreibt. Das Ergebnis fügst du unter Schreiben → Seite ein.</p>
+          <div class="row-actions"><button class="btn" id="ai-copy" type="button"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span>Anweisung kopieren</span></button></div>
+        </div>
+        <details class="ai-show">
+          <summary>Anweisung ansehen</summary>
+          <textarea id="ai-text" class="ai-text" rows="12" readonly aria-label="Anweisung für KI-Modelle"></textarea>
+        </details>
+      </section>
+
       <section class="group" aria-labelledby="g-account">
         <h2 id="g-account">Konto</h2>
         <div class="row" id="acc-out">

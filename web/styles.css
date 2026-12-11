@@ -389,6 +389,14 @@ input[role="switch"]:checked::after { transform: translateX(24px); }
   border: 1px solid var(--line); background: var(--desk); color: var(--ink);
 }
 .field textarea { padding: 10px 14px; font-size: 14px; resize: vertical; }
+/* Einstellungen, "Texte mit KI vorbereiten": the instruction to read before copying it */
+.ai-show { margin-top: 10px; }
+.ai-show summary { display: inline-flex; align-items: center; min-height: var(--tap); cursor: pointer; color: var(--accent); font-weight: 500; touch-action: manipulation; }
+.ai-text {
+  display: block; width: 100%; margin-top: 6px; padding: 10px 14px; border-radius: 12px; resize: vertical;
+  border: 1px solid var(--line); background: var(--desk); color: var(--ink);
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap;
+}
 .err { color: var(--ink) !important; margin: 12px 0 0 !important; padding: 10px 14px; border-radius: 10px; background: var(--accent-soft); }
 
 /* ---------- toast ---------- */

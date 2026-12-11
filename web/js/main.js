@@ -17,6 +17,7 @@ import { createLookControls } from './capture/look.js';
 import { createLibraryView } from './library.js';
 import * as diag from './diag.js';
 import { paintChoice, setPaintChoice, paintLostBefore } from './generate/paint-worker.js';
+import { AI_PROMPT } from './generate/ai-prompt.js';
 
 const CFG = self.HW_CONFIG;
 const $ = (id) => document.getElementById(id);
@@ -567,6 +568,22 @@ function renderDiagnosis() {
   }
 }
 
+/** "Texte mit KI vorbereiten": the instruction for a language model, to read and to copy. */
+function wireAiPrompt() {
+  const t = $('ai-text');
+  t.value = AI_PROMPT;
+  $('ai-copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(AI_PROMPT); toast('Anweisung kopiert.'); return; } catch (_) { /* below */ }
+    // No clipboard here (not allowed, or no secure context): the instruction shown and marked,
+    // and the older way to copy it tried; what it could not do, the person does with the marking.
+    t.closest('details').open = true;
+    t.focus(); t.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch (_) { copied = false; }
+    toast(copied ? 'Anweisung kopiert.' : 'Die Anweisung ist markiert. Kopiere sie mit Strg+C.');
+  });
+}
+
 function wireDiagnosis() {
   $('dg-copy').addEventListener('click', async () => {
     renderDiagnosis();
@@ -828,6 +845,7 @@ async function boot() {
   wireKernel();
   wirePaint();
   wireDiagnosis();
+  wireAiPrompt();
   app.look = createLookControls($('look-settings'), { get: () => displayOf(app.writer), set: saveDisplay });
   const startGo = async () => {
     const w = await useWriter($('start-writer').value);
