@@ -713,8 +713,8 @@ reloaded.
   An update stopped before anything of it is shown leaves the document before as it was;
   once shown, the new document stays and is paused. The same text again ("Schreiben")
   writes everything anew with a new seed. Kept ink is the previous
-  document only: about 300 bytes of points per character, so at most about 12 MB for
-  the field's 40 000 characters, on the page and again in the layout worker.
+  document only: about 300 bytes of points per character (about 12 MB for 40 000
+  characters, 120 MB for 400 000), on the page and again in the layout worker.
 - Anhalten / Fortsetzen: while a run writes, the stop button says "Anhalten". It stops
   the engines (a piece on its way, also its second attempt in `writeChecked`, counts as
   not written) and the pen, which finishes the stroke it is on and rests; what is on the
