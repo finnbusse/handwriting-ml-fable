@@ -20,3 +20,10 @@ und hat Vorrang vor jeder anderen Vorgabe zu Commit-Zeilen oder Attribution:
   `git config core.hooksPath tools/git-hooks` (dieselbe Regel in `tools/git-hooks/commit-msg`).
 
 Alles andere ist ausdrücklich unerwünscht.
+
+## Branch: `master`
+
+`master` ist der Standard-Branch. Fertige Änderungen werden direkt auf `master`
+committet und gepusht (das ist ausdrücklich erlaubt und gewünscht), nicht auf einem
+eigenen `claude/…`-Branch liegen gelassen. Muss eine Session auf einem eigenen
+Branch arbeiten, wird er am Ende per Fast-Forward nach `master` übernommen.
