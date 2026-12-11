@@ -1437,7 +1437,8 @@ const INSTANT_ENGINE = `{ const W = window.Worker, got = new Map();
 /** A text of 62 000 characters, Bleistift: every piece placed; the pen looks at few of its
  *  entries in a frame however long the text; pages far from the view give their canvas's
  *  memory back; a fling through all pages keeps the paint worker answering (a whole page is
- *  sent to it only when it has drawn the ones before), and the page then shown is right. */
+ *  sent to it only when it has drawn the ones before), and the page then shown is right; in
+ *  a hidden tab a flush does not wait for the pages held back, which are drawn once shown. */
 async function longPages(browser, server) {
   const hf = await modelRepo();
   // the paint worker's answer waited for 1 s (+1 s) instead of 5 s: pages flung past queued
@@ -1456,18 +1457,31 @@ async function longPages(browser, server) {
   const shownPages = () => page.evaluate(() => document.querySelectorAll('#pg-pages .pg-page').length);
   await L.until(writing, 30000, 100);
   // once ten pages are laid out (their entries taken once, as any layout takes them), every
-  // frame looks at what changed: the work counted from here on
-  await L.until(async () => (await shownPages()) >= 10 || !(await writing()), 240000, 100);
+  // frame looks at what changed: the work counted from here on.  (On a busy machine every
+  // piece can be written before that: the layout worker answers late, with many pages at once.)
+  let pages = 0, jump = 0;
+  await L.until(async () => (pages = await shownPages()) >= 10, 240000, 100);
   const from = await page.evaluate(() => { const g = window.__hw.generate.pageDebug(); return { work: g.pen.work, pages: g.pages, entries: g.pen.entries }; });
-  await L.until(async () => !(await writing()), 240000, 500);
+  // the most pages one look found added: the entries of the pages a layout adds (and of the
+  // page it adds to) are taken in one frame
+  const grown = async () => { const k = await shownPages(); jump = Math.max(jump, k - pages); pages = k; };
+  await L.until(async () => { await grown(); return !(await writing()); }, 240000, 100);
   const written = Date.now() - t0;
   // laid out with every piece (cheap to ask: the whole debug view holds every word)
-  await L.until(() => page.evaluate(() => /^\d+ Seiten/.test(document.getElementById('pg-info').textContent)), 60000, 250);
+  await L.until(async () => { await grown(); return page.evaluate(() => /^\d+ Seiten/.test(document.getElementById('pg-info').textContent)); }, 60000, 100);
   await page.waitForTimeout(500);
   const d = await dbg(page);
+  await grown();
   const chars = VERY_LONG.length;
   L.check('long text: every piece placed, many pages', chars > 60000 && d.placed === d.total && d.total > 2000 && d.pages > 20 && d.pen.engaged, JSON.stringify({ chars, placed: d.placed, total: d.total, pages: d.pages, written }));
-  L.check('long text, the pen held: a frame looks at a few pages\' entries, not all', d.pen.entries > 5000 && d.pages - from.pages >= 10 && d.pen.work < d.pen.entries / 4, JSON.stringify({ work: d.pen.work, entries: d.pen.entries, from }));
+  L.check('long text, the pen held while pages come: a frame looks at the pages added and a few more, not all', d.pen.entries > 5000 && d.pen.work < d.pen.entries / 4 + (jump + 1) * d.pen.entries / d.pages, JSON.stringify({ work: d.pen.work, entries: d.pen.entries, from, jump }));
+  // all laid out, the pen still held, the view moved through the text: a frame looks at the
+  // entries of the pages near it and the ones drawn
+  for (const k of [0.25, 0.5, 0.75, 1].map((f) => Math.min(d.pages - 1, Math.round(f * d.pages)))) {
+    await page.evaluate(async (k) => { document.getElementById('pg-stage').scrollTop = document.querySelectorAll('#pg-pages .pg-page')[k].offsetTop; await window.__hw.generate.painted(); }, k);
+  }
+  const still = (await dbg(page)).pen;
+  L.check('long text, the pen held, the view moved: a frame looks at a few pages\' entries, not all', still.engaged && still.work > 0 && still.work < still.entries / 4, JSON.stringify({ work: still.work, entries: still.entries }));
   // let go: the pen, behind its deadline, writes all at once, in one frame
   const t1 = Date.now();
   await page.evaluate(() => window.__hw.generate.pageDebug().pause(false));
@@ -1508,6 +1522,48 @@ async function longPages(browser, server) {
   L.check('long text, flung through: the last page is the page drawn whole', c.diff === 0 && c.big === 0 && c.w > 1, JSON.stringify(c));
   const s2 = await sizes();
   L.check('long text, flung through: still only the pages near and three kept hold a canvas', s2.held <= 8 && s2.px <= 8 * s2.page * 1.05, JSON.stringify(s2));
+
+  // ---- a jump to the middle, and the tab hidden right after the frame that sent the first
+  // whole pages there (FLIGHT of them; the others near wait): a hidden tab draws no frame, so
+  // those pages wait for it to be shown, and a flush (painted) does not wait for them ----
+  await page.evaluate(async () => { document.getElementById('pg-stage').scrollTop = 0; await window.__hw.generate.painted(); });
+  const mid = Math.floor(n / 2);
+  const away = await page.evaluate(async (k) => {
+    const p = window.__hw.generate.painter, run = p.run, raf = window.requestAnimationFrame, frames = [];
+    let sent = 0;
+    const hidden = new Promise((res) => {
+      p.run = (list, done) => {
+        run.call(p, list, done);
+        if (!done || sent) return;                  // done: whole pages for the paint worker
+        sent = list.filter((st) => st.op === 'size').length;
+        // hidden as a browser hides a tab: document.hidden, and no frame until it is shown again
+        window.requestAnimationFrame = (f) => frames.push(f);
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        res();
+      };
+    });
+    document.getElementById('pg-stage').scrollTop = document.querySelectorAll('#pg-pages .pg-page')[k].offsetTop;
+    try {
+      await Promise.race([hidden, new Promise((r) => setTimeout(r, 10000))]);
+      const t = performance.now();
+      const flushed = await Promise.race([p.flush().then(() => true), new Promise((r) => setTimeout(() => r(false), 8000))]);
+      return { sent, flushed, ms: Math.round(performance.now() - t), frames: frames.length, mode: p.status.mode };
+    } finally {
+      p.run = run;
+      delete document.hidden;
+      window.requestAnimationFrame = raf;
+      document.dispatchEvent(new Event('visibilitychange'));
+      for (const f of frames) raf(f);
+    }
+  }, mid);
+  L.check('long text, the tab hidden while pages wait for the paint worker: a flush ends without a frame', away.sent === 2 && away.flushed && away.frames > 0 && away.mode === 'worker', JSON.stringify(away));
+  // (a frame drawn in the paint worker reaches the page's canvas a little after its answer)
+  const near = [mid - 1, mid, mid + 1];
+  await L.until(() => page.evaluate((ks) => { const cs = document.querySelectorAll('#pg-pages .pg-page canvas'); return ks.every((i) => cs[i].width > 1); }, near), 10000, 100).catch(() => {});
+  const shown = [];
+  for (const i of near) { const c = await canvasData(page, i); shown.push({ i, w: c.w, diff: c.diff, big: c.big }); }
+  L.check('long text, the tab shown again: the pages that waited are drawn whole', shown.every((c) => c.diff === 0 && c.big === 0 && c.w > 1), JSON.stringify({ shown, away }));
   L.check('long text: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
   await ctx.close();
 }
@@ -1517,14 +1573,17 @@ async function longPages(browser, server) {
   const browser = await L.launch();
   try {
     const only = (process.env.PAGE_ONLY || '').split(',').filter(Boolean);
-    // Two groups, each of two lanes side by side (each part has its own context).  A lane of
+    // Groups 1 and 2: two lanes side by side each (each part has its own context).  A lane of
     // parts that keep the engines busy runs beside a lane of parts paced by the pen: two busy
     // lanes, or a third lane, make every part much slower on four cores.  run.cjs gives a run
-    // 300 s and runs the groups one by one (PAGE_GROUP=1, then 2); without PAGE_GROUP both run
-    // here, one after the other.
+    // 300 s and runs the groups one by one (PAGE_GROUP=1, 2, then 3); without PAGE_GROUP all
+    // run here, one after the other.  A group takes as long as its longest lane, and each lane
+    // of 1 and 2 already takes 200 s or more on a busy machine: the long text (main thread and
+    // paint worker busy for 40 s) runs on its own.
     const GROUPS = {
       1: [[tablet, workersAgree, robustness, rich], [penWrites, penSlow, followBack]],
-      2: [[table, unwrap, plainSame, penSwitch, phoneDark, zoom], [pause, update, liveArrow, longPages]],
+      2: [[table, unwrap, plainSame, penSwitch, phoneDark, zoom], [pause, update, liveArrow]],
+      3: [[longPages]],
     };
     const group = process.env.PAGE_GROUP;
     if (group && !GROUPS[group]) throw new Error(`PAGE_GROUP: ${Object.keys(GROUPS).join(' or ')}`);

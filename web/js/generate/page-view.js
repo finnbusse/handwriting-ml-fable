@@ -338,9 +338,12 @@ export function createPageView(deps) {
     if (!draws.held) return;
     if (P.visible && P.active) schedule(); else { draws.held = false; drawsSettled(); }
   }
-  // painted() (view.js) waits for the pages held back too, and for a frame about to draw
+  // painted() (view.js) waits for the pages held back too, and for a frame about to draw.  A
+  // hidden tab draws no frame: there it waits for neither (they are drawn once it is shown),
+  // and a wait begun before the tab was hidden ends then.
   if (painter.pending) {
-    painter.pending(() => (P.visible && P.active && (draws.held || (P.raf && !document.hidden)) ? new Promise((r) => draws.waiters.push(r)) : null));
+    painter.pending(() => (P.visible && P.active && !document.hidden && (draws.held || P.raf) ? new Promise((r) => draws.waiters.push(r)) : null));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) drawsSettled(); });
   }
 
   // ---------- the pen ----------
