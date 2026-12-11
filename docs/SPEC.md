@@ -472,6 +472,15 @@ geometry is in millimetres, y down, from the top left corner.
   characters `?`) holds the words as typed (`planDocument` keeps them beside the
   model's folded text) and puts every word on its baseline stretched to its width, with its space widened
   to the next word so text tools read whole lines; it can be switched off.
+  The file is made a page at a time (`pdfParts`): a page's content is written, encoded and
+  deflated before the next, the browser gets a turn between pages, and the page objects
+  are filled in at the end, so the objects keep the numbers and bytes of the whole-file
+  writer before it (`pdf.test.mjs` pins the hashes of its files). The ink is converted for
+  the file without being kept (`render.js`: `docWordXh` / `penGroups` with `cache: false`).
+  In the browser the file is a Blob of these pieces, never one array; `pdfBytes` joins them
+  (Node, `server/pages.mjs`).
+  A text of 400 000 characters (about 415 pages, 133-197 MB) took 12-43 s in one block and
+  up to 4 GB before; now its longest step is a page (Node: 0.1-0.2 s).
 
 ### 2.5.2 Seite: interface and workers (`js/generate/page-view.js`)
 
@@ -760,6 +769,12 @@ reloaded.
   undo, and Android keyboards have none).
 - "PDF herunterladen" (phone: "PDF") saves `handschrift-YYYY-MM-DD.pdf` from the
   same document object; "Teilen" appears only where the browser can share files.
+  One PDF at a time: while it is made, the tool tapped counts the pages ("PDF … 12 / 300",
+  phone: "12 / 300") and both tools wait; the file is kept for its document, look, text
+  layer and title, so the other tool or a second tap uses it. Sharing needs the tap's
+  activation (Chromium: about 5 s); when the PDF took longer, "Teilen" becomes "PDF teilen"
+  and shares it at the next tap. Chromium shares at most 50 MB of files (about 100-150
+  pages): a larger PDF is not shared, the note says so and points to the download.
 
 ### 2.5.3 Seite: documents with structure (`document.js`, `decor.js`, `pdf.js`)
 

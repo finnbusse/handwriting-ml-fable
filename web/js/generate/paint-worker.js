@@ -75,8 +75,10 @@ function rows(points, scale, look) {
   return [y0 * scale - pad, y1 * scale + pad];
 }
 
-/** Executes drawing steps on canvases (HTMLCanvasElement or OffscreenCanvas) by id. */
-export function createPainter() {
+/** Executes drawing steps on canvases (HTMLCanvasElement or OffscreenCanvas) by id.  cache
+ *  false: a document's words keep nothing in render.js once drawn (the steps of the page
+ *  are its own arrays here, not copies as in the worker; see docWordXh). */
+export function createPainter({ cache = true } = {}) {
   const canvases = new Map();     // id -> parts: [{ canvas, y (device px), under: { canvas, x, y, w, h } | null }]
   const meets = (c, [a, b]) => b > c.y && a < c.y + c.canvas.height;
 
@@ -98,7 +100,7 @@ export function createPainter() {
       const ctx = c.canvas.getContext('2d');
       const o = { scale: xh ? scale * xh : scale, look, colors, offsetY: -c.y, style: null };
       words.forEach((w, i) => {
-        const p = xh ? docWordXh(w, xh) : w;
+        const p = xh ? docWordXh(w, xh, { cache }) : w;
         o.style = styles ? styles[i] : null;
         if (meets(c, rows(p, o.scale, look))) drawWord(ctx, p, o);
       });
@@ -145,7 +147,7 @@ export function createPainter() {
     /** The first n points of a word (the writing animation); xh, style: a document's
      *  stroke in mm, drawn as the words step draws it. */
     partial(c, { word, n, scale, look, colors, xh, style = null }) {
-      const p = xh ? docWordXh(word, xh) : word, s = xh ? scale * xh : scale;
+      const p = xh ? docWordXh(word, xh, { cache }) : word, s = xh ? scale * xh : scale;
       if (meets(c, rows(p, s, look))) drawPartial(c.canvas.getContext('2d'), p, n, { scale: s, look, colors, offsetY: -c.y, style });
     },
     /** A highlighter band (mm) as far as x (mm): the marker going over its words.  Drawn
@@ -238,7 +240,7 @@ const frames = (n) => new Promise((r) => { const f = (k) => (k ? requestAnimatio
  * probe wait, in order; then they go to the worker, or to the painter here.
  */
 export function createPainterClient() {
-  const here = createPainter();
+  const here = createPainter({ cache: false });
   const parts = new Map();          // `${id}#${k}` -> { id, k, canvas }: every canvas attached, to replace on a fallback
   const lostFns = new Set();
   const asks = new Map();           // seq -> { resolve, timers }

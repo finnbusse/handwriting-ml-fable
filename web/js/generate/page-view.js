@@ -1224,7 +1224,7 @@ export function createPageView(deps) {
     if (el.now) el.now.hidden = !(engaged(pen) && pen.frontier && P.settled > 0);
     const pages = doc ? doc.pages.length : 0;
     const canSave = !writing && pages > 0 && !!r && doc.placed > 0;
-    el.pdf.disabled = !canSave; el.share.disabled = !canSave;
+    pdfTools(canSave);
     el.busy.hidden = !writing;
     el.bar.hidden = !writing;
     let info = '';
@@ -1267,31 +1267,125 @@ export function createPageView(deps) {
     return chars.length > 60 ? `${chars.slice(0, 59).join('')}…` : line;
   }
 
-  async function pdfFile() {
-    await laidOut();             // the last piece may still be on its way back from the layout
-    const date = new Date();
-    const blob = await documentToPDF(P.doc, { look: look(), title: title(), date, textLayer: P.settings.textLayer });
-    return { blob, name: pdfFileName(date) };
+  // One PDF at a time: it is made page by page (pdf.js), the tool tapped counts the pages,
+  // both tools wait meanwhile, and a second tap gets the same file.  The file is kept for the
+  // document, look, text layer and title it was made of, so "Teilen" after "PDF herunterladen"
+  // (or the tap after a slow build) does not make it again; a newer document lets it go.
+  // Sharing needs the tap's activation, which Chromium keeps for about 5 s: a longer build (a
+  // 40 000-character Füller text took 7 s on a desktop, a phone is about four times slower)
+  // does not share but turns "Teilen" into "PDF teilen", which shares the file at the next
+  // tap.  Chromium also shares at most 50 MB of files (an A4 page is 330-490 KB of PDF): a
+  // larger file is not offered, the note says so and points to the download.
+  const SHARE_MAX = 50 * 1024 * 1024;
+  function pdfState() { return P.pdf || (P.pdf = { build: null, file: null, ready: false }); }
+  /** What the file depends on besides the document and its title. */
+  function pdfKind() { return JSON.stringify([look(), P.settings.textLayer]); }
+  /** The document a kept file was made of, without keeping that document alive. */
+  function held(doc) { return typeof WeakRef === 'function' ? new WeakRef(doc) : { deref: () => doc }; }
+
+  /** A PDF tool's words: its own (long null), or a state ("PDF … 3 / 40", "PDF teilen") with a
+   *  short form for a phone, where the tools show little more than their icons. */
+  function toolSays(btn, long, short = long) {
+    let state = [...btn.children].filter((c) => c.dataset.state);
+    if (long == null) {
+      for (const c of state) c.remove();
+      for (const c of btn.children) if (c.matches('.pg-long, .pg-short')) c.hidden = false;
+      if ('label' in btn.dataset) { if (btn.dataset.label) btn.setAttribute('aria-label', btn.dataset.label); else btn.removeAttribute('aria-label'); delete btn.dataset.label; }
+      return;
+    }
+    if (!state.length) {
+      if (!('label' in btn.dataset)) btn.dataset.label = btn.getAttribute('aria-label') || '';
+      for (const c of btn.children) if (c.matches('.pg-long, .pg-short')) c.hidden = true;
+      state = ['pg-long', 'pg-short'].map((cls) => Object.assign(document.createElement('span'), { className: cls }));
+      for (const c of state) { c.dataset.state = '1'; btn.append(c); }
+    }
+    state[0].textContent = long; state[1].textContent = short;
+    btn.setAttribute('aria-label', long);
+  }
+
+  /** The PDF tools as sync() leaves them: off while nothing can be saved or a PDF is being
+   *  made.  A file kept for another document or look goes, and with it "PDF teilen". */
+  function pdfTools(canSave) {
+    const st = pdfState(), f = st.file;
+    if (f && (f.doc.deref() !== P.doc || f.kind !== pdfKind())) { st.file = null; shareReady(false); }
+    el.pdf.disabled = el.share.disabled = !canSave || !!st.build;
+  }
+
+  /** The PDF of the document shown: the file kept when it is of the same document, look, text
+   *  layer and title, else made now.  btn: the tool tapped, which counts the pages. */
+  function pdfFile(btn) {
+    const st = pdfState();
+    if (st.build) return st.build;
+    st.build = Promise.resolve().then(async () => {
+      await laidOut();             // the last piece may still be on its way back from the layout
+      const doc = P.doc, kind = pdfKind(), name = title(), kept = st.file;
+      if (kept && kept.doc.deref() === doc && kept.kind === kind && kept.title === name) return kept;
+      st.file = null;              // gone before the next one is made
+      const date = new Date();
+      const blob = await documentToPDF(doc, {
+        look: look(), title: name, date, textLayer: P.settings.textLayer,
+        onPage: (k, n) => toolSays(btn, `PDF … ${k} / ${n}`, `${k} / ${n}`),
+      });
+      st.file = { doc: held(doc), kind, title: name, blob, name: pdfFileName(date) };
+      return st.file;
+    }).finally(() => { st.build = null; toolSays(btn, null); sync(); });
+    if (btn === el.share) st.ready = false;      // its words now count the pages
+    toolSays(btn, 'PDF …', '…');
+    el.pdf.disabled = el.share.disabled = true;
+    return st.build;
   }
 
   async function downloadPdf() {
     if (!P.doc || !P.doc.placed || P.phase === 'writing') return;
     try {
-      const { blob, name } = await pdfFile();
+      const { blob, name } = await pdfFile(el.pdf);
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = name;
       document.body.append(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      // a large file may be saved late (a download sheet that asks first): its address stays a minute
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     } catch (e) { console.error(e); if (deps.toast) deps.toast('Das PDF konnte nicht erstellt werden.'); }
+  }
+
+  /** "Teilen" as "PDF teilen" (on): the file is ready, the next tap shares it. */
+  function shareReady(on) {
+    const st = pdfState();
+    if (st.ready === on) return;
+    st.ready = on;
+    toolSays(el.share, on ? 'PDF teilen' : null);
   }
 
   async function sharePdf() {
     if (!P.doc || !P.doc.placed || P.phase === 'writing') return;
+    const tapped = performance.now();
+    let f;
+    try { f = await pdfFile(el.share); } catch (e) { console.error(e); if (deps.toast) deps.toast('Das PDF konnte nicht erstellt werden.'); return; }
+    shareReady(false);
+    if (f.blob.size > limit('shareBytes', SHARE_MAX)) {
+      const mb = f.blob.size / 1048576;
+      const size = mb < 1 ? `${Math.ceil(f.blob.size / 1024)} KB` : `${mb < 10 ? mb.toLocaleString('de-DE', { maximumFractionDigits: 1 }) : Math.round(mb)} MB`;
+      const text = `Das PDF ist mit ${size} zu groß zum Teilen. Herunterladen geht immer.`;
+      note(text);
+      if (deps.toast) deps.toast(text, 6000);
+      return;
+    }
+    // the tap's activation has run out while the file was made: the next tap shares it
+    const ua = navigator.userActivation;
+    if (ua && !ua.isActive) {
+      shareReady(true);
+      if (deps.toast) deps.toast('Das PDF ist fertig. Zum Teilen „PDF teilen“ antippen.', 6000);
+      return;
+    }
     try {
-      const { blob, name } = await pdfFile();
-      await navigator.share({ files: [new File([blob], name, { type: 'application/pdf' })], title: title() });
-    } catch (e) { if (e && e.name !== 'AbortError') { console.error(e); if (deps.toast) deps.toast('Teilen hat nicht geklappt. Herunterladen geht immer.'); } }
+      await navigator.share({ files: [new File([f.blob], f.name, { type: 'application/pdf' })], title: f.title });
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;        // the share sheet was closed
+      // a browser that does not say whether the tap still counts: refused after a long build
+      if (e && e.name === 'NotAllowedError' && !ua && performance.now() - tapped > 1000) { shareReady(true); return; }
+      console.error(e);
+      if (deps.toast) deps.toast('Teilen hat nicht geklappt. Herunterladen geht immer.');
+    }
   }
 
   const canShareFiles = () => {

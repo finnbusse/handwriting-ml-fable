@@ -3,7 +3,15 @@
 // look of the screen (render.js: the same curves, width steps and tones), and an
 // invisible text layer so that the PDF can be searched and copied.
 //
-//   const blob = await documentToPDF(doc, { look, title, date });   // Blob in the browser, Uint8Array in Node
+//   const blob = await documentToPDF(doc, { look, title, date, onPage });   // Blob in the browser, Uint8Array in Node
+//
+// The file is made a page at a time: a page's content is written, encoded and compressed
+// before the next one is begun, and between pages the browser gets its turn (onPage counts
+// them).  Written all at once, a text of 400 000 characters (about 415 pages, 133-197 MB of
+// PDF) held the content of every page at the same time, 4 GB for Füller, and froze the page
+// for 12-43 s (Node).  The objects keep the numbers and bytes of that whole-file writer: each
+// content stream is followed by its page object, whose dictionary is filled in at the end,
+// once the resources of all pages are known.
 import { normalizeLook, lookColors, toPolylines, penGroups, docWordXh, rulingColor, FUELLER_LEVELS } from './render.js';
 import { fuellerWidth, pencilTone, hexRgb, TONES } from '../capture/ink.js';
 import { pageLines } from './document.js';
@@ -15,6 +23,8 @@ const BOLD = { fineliner: 1.5, fueller: 1.4, bleistift: 1.3 };
 const BOLD_TONE = 2;
 
 const PT = 72 / 25.4;                   // points per mm
+// Every word is converted once for the file: render.js keeps nothing of it (see docWordXh).
+const ONCE = { cache: false };
 const f2 = (v) => { const r = Math.round(v * 100) / 100; return Object.is(r, -0) ? '0' : String(r); };   // 0.01 pt
 const rgb = (hex) => hexRgb(hex).map((v) => f2(v / 255)).join(' ');
 
@@ -84,7 +94,7 @@ function pageContent(doc, pageIndex, l, colors, textLayer, gstates) {
   page.strokes.forEach((q, i) => {
     const st = page.styles && page.styles[i], key = st ? `${st.color || ''}|${st.bold ? 1 : 0}` : '|0';
     if (!groups.has(key)) groups.set(key, { color: inkColor(st && st.color, colors.dark, base), bold: !!(st && st.bold), words: [] });
-    groups.get(key).words.push(docWordXh(q, xh));
+    groups.get(key).words.push(docWordXh(q, xh, ONCE));
   });
   let first = true;
   for (const { color, bold, words } of groups.values()) {
@@ -112,7 +122,7 @@ function pageContent(doc, pageIndex, l, colors, textLayer, gstates) {
         if (path.length) out.push(path.join('\n'), 'S');
       }
     } else {
-      for (const { key, runs } of penGroups(words, l)) {
+      for (const { key, runs } of penGroups(words, l, ONCE)) {
         if (l.pen === 'fueller') out.push(`${f2(fuellerWidth(lw, key / FUELLER_LEVELS) * PT)} w`);
         else { out.push(`${f2(lw * PT)} w /${gstates(bold ? Math.min(key + BOLD_TONE, TONES - 1) : key)} gs`); }
         const path = [];
@@ -171,6 +181,12 @@ async function deflate(bytes) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
+/** A turn for everything else that waits (input, drawing, a timer): between two pages. */
+const pause = () => new Promise((resolve) => {
+  if (typeof scheduler !== 'undefined' && scheduler && typeof scheduler.yield === 'function') scheduler.yield().then(resolve, resolve);
+  else setTimeout(resolve, 0);
+});
+
 /** PDF date string D:YYYYMMDDHHmmSS+hh'mm' in local time. */
 export function pdfDate(d) {
   const p = (v) => String(v).padStart(2, '0'), off = -d.getTimezoneOffset();
@@ -180,14 +196,19 @@ export function pdfDate(d) {
 const utf16Hex = (s) => `<FEFF${[...s].map((ch) => { const c = ch.codePointAt(0); return c > 0xFFFF ? '003F' : c.toString(16).toUpperCase().padStart(4, '0'); }).join('')}>`;
 
 /**
- * The PDF bytes.  o = { look (default the document's), title, date (Date), textLayer
- * (default the document's setting), compress (default true where the browser can) }.
+ * The PDF as its pieces in file order: concatenated, they are the file.  o = { look (default
+ * the document's), title, date (Date), textLayer (default the document's setting), compress
+ * (default true where the browser can), onPage(done, total) (after each page), blobs (each
+ * page's content object as a Blob: in the browser its bytes then leave the page's memory) }.
+ * Pieces are Uint8Arrays, and Blobs where o.blobs is set.
  */
-export async function pdfBytes(doc, { look, title = 'Handschrift', date = new Date(), textLayer, compress = true } = {}) {
+export async function pdfParts(doc, { look, title = 'Handschrift', date = new Date(), textLayer, compress = true, onPage = null, blobs = false } = {}) {
   const l = normalizeLook(look || doc.settings.look);
   const colors = lookColors(l);
   const text = textLayer ?? doc.settings.textLayer !== false;
-  const objects = [];                     // index + 1 = object number; each a Uint8Array
+  // index + 1 = object number; a body (Uint8Array, or the pieces of one), or { whole: Blob }
+  // of the object with its "n 0 obj" and "endobj"
+  const objects = [];
   const add = (body) => { objects.push(body); return objects.length; };
   const reserve = () => add(null);
   const catalog = reserve(), pages = reserve(), font = reserve(), info = reserve();
@@ -198,25 +219,29 @@ export async function pdfBytes(doc, { look, title = 'Handschrift', date = new Da
   const bands = new Map();                // highlighter opacity and blend -> name
   gstate.band = ({ alpha, blend }) => { const k = `${f2(alpha)} /${blend}`; if (!bands.has(k)) bands.set(k, `M${bands.size}`); return bands.get(k); };
   const blend = colors.dark ? '/Lighten' : '/Darken';
-  const kids = [];
   const streamObj = async (content) => {
     const raw = enc.encode(content);
     const packed = compress ? await deflate(raw) : null;
     const data = packed || raw;
-    const head = enc.encode(`<< /Length ${data.length}${packed ? ' /Filter /FlateDecode' : ''} >>\nstream\n`);
-    return concat([head, data, enc.encode('\nendstream')]);
+    return [enc.encode(`<< /Length ${data.length}${packed ? ' /Filter /FlateDecode' : ''} >>\nstream\n`), data, enc.encode('\nendstream')];
   };
+  // Page by page: its content stream, then its page object, whose dictionary names the
+  // resources of every page and is written once they are all known.
   const pageCount = Math.max(doc.pages.length, 1);
-  const contents = [];
-  for (let i = 0; i < pageCount; i++) contents.push(doc.pages[i] ? pageContent(doc, i, l, colors, text, gstate) : '');
+  const kids = [];
+  for (let i = 0; i < pageCount; i++) {
+    const body = await streamObj(doc.pages[i] ? pageContent(doc, i, l, colors, text, gstate) : '');
+    const c = objects.length + 1;
+    add(blobs ? { whole: new Blob([enc.encode(`${c} 0 obj\n`), ...body, enc.encode('\nendobj\n')]) } : body);
+    kids.push(reserve());
+    if (onPage) onPage(i + 1, pageCount);
+    if (i + 1 < pageCount) await pause();
+  }
   const gsDict = [...used].sort((a, b) => a - b).map((k) => `/G${k} << /CA ${f2(pencilTone(Math.min(k, TONES - 1)))} /BM ${blend} >>`).join(' ');
   const bandDict = bands.size ? [...bands].map(([k, name]) => ` /${name} << /ca ${k.split(' ')[0]} /BM ${k.split(' ')[1]} >>`).join('') + ' /GB << /ca 1 /BM /Normal >>' : '';
   const resources = `<< /Font << /F1 ${font} 0 R >> /ExtGState << ${gsDict} /GN << /CA 1 /BM /Normal >>${bandDict} >> >>`;
   const mediaBox = `[0 0 ${f2(doc.page.width * PT)} ${f2(doc.page.height * PT)}]`;
-  for (const content of contents) {
-    const c = add(await streamObj(content));
-    kids.push(add(enc.encode(`<< /Type /Page /Parent ${pages} 0 R /MediaBox ${mediaBox} /Resources ${resources} /Contents ${c} 0 R >>`)));
-  }
+  for (const k of kids) objects[k - 1] = enc.encode(`<< /Type /Page /Parent ${pages} 0 R /MediaBox ${mediaBox} /Resources ${resources} /Contents ${k - 1} 0 R >>`);
   objects[catalog - 1] = enc.encode(`<< /Type /Catalog /Pages ${pages} 0 R >>`);
   objects[pages - 1] = enc.encode(`<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${kids.length} >>`);
   objects[font - 1] = enc.encode('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
@@ -226,15 +251,25 @@ export async function pdfBytes(doc, { look, title = 'Handschrift', date = new Da
   const parts = [enc.encode('%PDF-1.4\n'), new Uint8Array([0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A])];
   let offset = parts[0].length + parts[1].length;
   const offsets = [];
+  const endobj = enc.encode('\nendobj\n');
   objects.forEach((body, i) => {
     offsets.push(offset);
-    const chunk = concat([enc.encode(`${i + 1} 0 obj\n`), body, enc.encode('\nendobj\n')]);
-    parts.push(chunk);
-    offset += chunk.length;
+    if (body.whole) { parts.push(body.whole); offset += body.whole.size; return; }
+    const head = enc.encode(`${i + 1} 0 obj\n`);
+    parts.push(head);
+    offset += head.length;
+    for (const b of Array.isArray(body) ? body : [body]) { parts.push(b); offset += b.length; }
+    parts.push(endobj);
+    offset += endobj.length;
   });
   const xref = [`xref\n0 ${objects.length + 1}\n`, '0000000000 65535 f \n', ...offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`)].join('');
   parts.push(enc.encode(`${xref}trailer\n<< /Size ${objects.length + 1} /Root ${catalog} 0 R /Info ${info} 0 R >>\nstartxref\n${offset}\n%%EOF\n`));
-  return concat(parts);
+  return parts;
+}
+
+/** The PDF bytes (pdfParts, joined).  o: as pdfParts. */
+export async function pdfBytes(doc, o = {}) {
+  return concat(await pdfParts(doc, { ...o, blobs: false }));
 }
 
 function concat(chunks) {
@@ -244,10 +279,11 @@ function concat(chunks) {
   return out;
 }
 
-/** The document as a PDF: a Blob in the browser, a Uint8Array elsewhere. */
+/** The document as a PDF: a Blob in the browser (of the pieces: the file is never one
+ *  array in the page's memory), a Uint8Array elsewhere.  o: as pdfParts. */
 export async function documentToPDF(doc, o = {}) {
-  const bytes = await pdfBytes(doc, o);
-  return typeof document !== 'undefined' ? new Blob([bytes], { type: 'application/pdf' }) : bytes;
+  if (typeof document === 'undefined') return pdfBytes(doc, o);
+  return new Blob(await pdfParts(doc, { ...o, blobs: true }), { type: 'application/pdf' });
 }
 
 /** A file name with the date: handschrift-2026-11-26.pdf */
