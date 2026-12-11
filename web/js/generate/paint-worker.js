@@ -159,8 +159,11 @@ export function createPainter() {
       drawBands(ctx, [band], { scale, colors, offsetY: -c.y });
       ctx.restore();
     },
-    /** No bitmap at all (a page far from the viewport gives its memory back). */
-    free(c) { c.canvas.width = 0; c.canvas.height = 0; c.under = null; },
+    /** Next to no bitmap (a page far from the viewport gives its memory back): one clear
+     *  pixel, drawn, so that a handed-over canvas sends a frame of that size.  A canvas sized
+     *  to 0 x 0 sends none, and the page kept showing (and holding) its last full frame:
+     *  6.5-8.6 MB a page, for every page scrolled past. */
+    free(c) { c.canvas.width = 1; c.canvas.height = 1; c.canvas.getContext('2d').clearRect(0, 0, 1, 1); c.under = null; },
   };
 
   return {
@@ -212,9 +215,12 @@ export function setPaintChoice(kind) {
 // the start is only the empty paper, and a worker that really never answers is rare (one that
 // cannot load or run reports an error at once).  An answer (flush,
 // verify) waits behind everything sent before it: a pen change on an A4 page took the worker
-// 115-150 ms here; with the three pages kept and the sheet, a device ten times slower stays
-// under 5 s.  Both get GRACE_MS more once they run out, for an answer that came in while the
-// page itself was busy.  Running out costs speed, not the writing: it is then drawn here.
+// 115-150 ms here; the pages send at most two whole pages at a time (page-view.js: FLIGHT),
+// so with them and the sheet a device ten times slower stays under 5 s, and every list the
+// worker reports drawn meanwhile (run with done) starts the wait anew: pages still queued
+// behind a fling count as progress, not as silence.  Both get GRACE_MS more once they run
+// out, for an answer that came in while the page itself was busy.  Running out costs speed,
+// not the writing: it is then drawn here.
 const PROBE_MS = 8000, ANSWER_MS = 5000, GRACE_MS = 1000;
 // The arrival check looks again after these waits before it decides: a frame may be late, and
 // Firefox 155 read a handed-over strip back blank once, for a single read between reads with
@@ -227,15 +233,17 @@ const SOME_INK = 8;
 const frames = (n) => new Promise((r) => { const f = (k) => (k ? requestAnimationFrame(() => f(k - 1)) : r()); f(n); });
 
 /**
- * The page's side: { attach(id, canvas, k), run(steps), flush(), verify(ids), direct(why),
- * onLost(fn), status }.  Calls before the worker has answered its probe wait, in order;
- * then they go to the worker, or to the painter here.
+ * The page's side: { attach(id, canvas, k), run(steps, done), flush(), pending(fn),
+ * verify(ids), direct(why), onLost(fn), status }.  Calls before the worker has answered its
+ * probe wait, in order; then they go to the worker, or to the painter here.
  */
 export function createPainterClient() {
   const here = createPainter();
   const parts = new Map();          // `${id}#${k}` -> { id, k, canvas }: every canvas attached, to replace on a fallback
   const lostFns = new Set();
   const asks = new Map();           // seq -> { resolve, timers }
+  const acks = new Map();           // seq -> done: lists the worker is to report drawn (run with done)
+  const pendings = new Set();       // fn() -> a promise of drawing a view still has to send, or null
   // How often each id's drawing was cleared, resized, dropped or attached anew: the arrival
   // check judges only a drawing that stayed the same between the worker's look and the page's.
   const touched = new Map();
@@ -256,6 +264,11 @@ export function createPainterClient() {
     worker = null;
     for (const a of asks.values()) { for (const t of a.timers) clearTimeout(t); a.resolve(null); }
     asks.clear();
+    acked(Infinity);
+  }
+  /** Lists sent before seq s are drawn (or will never be): their done, in order. */
+  function acked(s) {
+    for (const [k, done] of acks) { if (k >= s) break; acks.delete(k); try { done(); } catch (e) { console.error(e); } }
   }
   /** A timer that runs out twice: ms, then GRACE_MS for an answer the busy page had not read yet. */
   function watch(ms, fire) {
@@ -273,10 +286,22 @@ export function createPainterClient() {
     try { off = canvas.transferControlToOffscreen(); } catch (e) { lose(`Übergabe: ${e && e.name}`); return; }
     worker.postMessage({ attach: id, k, canvas: off }, [off]);
   }
-  function runOn(list) {
+  function runOn(list, done) {
     for (const s of list) if (s.op === 'clear' || s.op === 'size' || s.op === 'drop' || s.op === 'free') touch(s.id);
     for (const s of list) if (s.op === 'drop') for (const key of [...parts.keys()]) { const p = parts.get(key); if (p.id === s.id && p.k >= s.from) parts.delete(key); }
-    if (mode === 'worker') worker.postMessage({ list }); else here.run(list);
+    if (mode !== 'worker') { here.run(list); if (done) done(); return; }
+    if (!done) { worker.postMessage({ list }); return; }
+    const s = ++seq;
+    acks.set(s, done);
+    worker.postMessage({ list, ack: s });
+  }
+  /** The worker reported a list drawn: it is busy, not stuck, so every answer still awaited
+   *  gets its full wait again from now. */
+  function progress() {
+    for (const [s, a] of asks) {
+      for (const t of a.timers) clearTimeout(t);
+      a.timers = watch(limit('paintAnswer', ANSWER_MS), () => { if (asks.has(s)) lose('keine Antwort beim Zeichnen'); });
+    }
   }
   /** An answer from the worker once it has drawn everything sent before (null here or when lost). */
   function ask(extra = {}) {
@@ -286,6 +311,15 @@ export function createPainterClient() {
       asks.set(s, { resolve, timers: watch(limit('paintAnswer', ANSWER_MS), () => { if (asks.has(s)) lose('keine Antwort beim Zeichnen'); }) });
       worker.postMessage({ ask: s, ...extra });
     });
+  }
+
+  /** Resolves once everything sent so far is drawn, and what the views still hold back
+   *  (pending) is sent and drawn too. */
+  function flushNow(r) {
+    const held = [...pendings].map((f) => f()).filter(Boolean);
+    const a = ask();
+    if (!held.length) a.then(() => r());
+    else Promise.all([a, ...held]).then(() => ask()).then(() => r());
   }
 
   /** The worker is lost while drawing: every canvas it had is replaced by a fresh one drawn
@@ -313,8 +347,8 @@ export function createPainterClient() {
     const q = queue; queue = [];
     for (const [op, a, b, c] of q) {
       if (op === 'attach') attachTo(a, b, c);
-      else if (op === 'run') runOn(a);
-      else ask().then(() => a());
+      else if (op === 'run') runOn(a, b);
+      else flushNow(a);
     }
   }
 
@@ -335,7 +369,8 @@ export function createPainterClient() {
     worker.onmessage = (e) => {
       const m = e.data || {};
       if ('probed' in m) { for (const t of timers) clearTimeout(t); decided(m.probed === null, m.probed ? `Probe: ${m.probed}` : ''); }
-      else if (m.answer) { const a = asks.get(m.answer); if (a) { asks.delete(m.answer); for (const t of a.timers) clearTimeout(t); a.resolve(m); } }
+      else if (m.drawn) { acked(m.drawn + 1); progress(); }
+      else if (m.answer) { acked(m.answer); const a = asks.get(m.answer); if (a) { asks.delete(m.answer); for (const t of a.timers) clearTimeout(t); a.resolve(m); } }
       else if (m.failed) { note('Worker', `Zeichnen: ${m.failed}`); fail(`Zeichenfehler im Worker: ${m.failed}`); }
     };
     worker.postMessage({ probe: true });
@@ -346,9 +381,18 @@ export function createPainterClient() {
     /** { mode: 'worker' | 'direct' | 'probing', why } */
     get status() { return { mode, why }; },
     attach(id, canvas, k = 0) { if (mode === 'probing') queue.push(['attach', id, canvas, k]); else attachTo(id, canvas, k); },
-    run(list) { if (!list.length) return; if (mode === 'probing') queue.push(['run', list]); else runOn(list); },
-    /** Resolves once everything sent so far is drawn (also when the worker is lost meanwhile). */
-    flush() { return new Promise((r) => { if (mode === 'probing') queue.push(['flush', r]); else ask().then(() => r()); }); },
+    /** done(): once these steps are drawn (in the worker: when it says so, or once it is
+     *  lost; here: at once). */
+    run(list, done) {
+      if (!list.length) { if (done) done(); return; }
+      if (mode === 'probing') queue.push(['run', list, done]); else runOn(list, done);
+    },
+    /** Resolves once everything sent so far is drawn (also when the worker is lost meanwhile),
+     *  and what a view holds back for later frames (pending) is drawn too. */
+    flush() { return new Promise((r) => { if (mode === 'probing') queue.push(['flush', r]); else flushNow(r); }); },
+    /** fn() -> a promise that resolves once the drawing a view holds back is sent, or null
+     *  when it holds back nothing: flush waits for it too. */
+    pending(fn) { pendings.add(fn); return () => pendings.delete(fn); },
     /** fn(fresh: Map old canvas -> new canvas) after a fallback: the views take the new ones
      *  and draw everything again. */
     onLost(fn) { lostFns.add(fn); return () => lostFns.delete(fn); },
@@ -436,7 +480,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     try {
       if (m.probe) self.postMessage({ probed: probe() });
       else if (m.attach) painter.attach(m.attach, m.canvas, m.k);
-      else if (m.list) painter.run(m.list);
+      else if (m.list) { painter.run(m.list); if (m.ack) self.postMessage({ drawn: m.ack }); }
       else if (m.ask) self.postMessage(m.look ? { answer: m.ask, parts: painter.look(m.look) } : { answer: m.ask });
     } catch (err) {
       failed = true;

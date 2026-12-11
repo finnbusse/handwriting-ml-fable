@@ -14,6 +14,7 @@ import { lookColors, drawDocumentPage, BOLD } from './render.js';
 import { documentToPDF, pdfFileName } from './pdf.js';
 import { createEnginePool, poolSize, STALL_MS } from './engine-client.js';
 import { createLayouts, FIRST_PIECES } from './pen.js';
+import { PenEntries, bandKey, strokeKey } from './pen-entries.js';
 import { parseMarkup, plainText, detectFormat } from './markup.js';
 import { unwrapLines } from './unwrap.js';
 import { createFormatHelp } from './format-help.js';
@@ -174,10 +175,12 @@ export function createPageView(deps) {
     // an update shows the document before it until its own letter size is fixed
     if (r.prev && P.view !== r && !res.fixed && P.phase === 'writing') return;
     if (P.view !== r) {
-      if (P.view) P.view.shown = { doc: P.doc, order: P.order, settled: P.settled };   // to go back to if the update is cancelled
+      // shown: the run before is never gone back to (writeRest goes back only to a document
+      // whose update was not shown yet), so it and its layout let go of their memory now
+      if (r.prev) { layouts().drop(r.prev.id); r.prev = null; }
       P.view = r; P.pick = null;
     }
-    const old = P.G || [];
+    const had = !!P.G;          // the pen's entries still hold the document before this one
     P.doc = res.doc; P.order = res.order; P.settled = res.settled; P.G = null;
     for (const [i, stamp] of r.redoNext) {
       // a layout asked for before the new ink reached the worker still holds the old ink
@@ -189,7 +192,7 @@ export function createPageView(deps) {
       // its shown part would vanish until "Fortsetzen"), and the pen goes on after it
       const f = r.pen.frontier, halted = r.halt && P.phase !== 'writing';
       if (!f || i < f.q || (halted && i === f.q)) {
-        r.pen.redo.set(i, new Set(old.filter((e) => e.owner === i && (!f || i < f.q || e.rank < f.k)).map((e) => e.key)));
+        r.pen.redo.set(i, new Set(had ? entries.passedKeys(i, f) : []));
         if (f && i === f.q) r.pen.frontier = { q: i, k: Infinity };
       } else if (i === f.q) r.pen.frontier = { q: i, k: 0 };
     }
@@ -227,29 +230,33 @@ export function createPageView(deps) {
       for (let i = 0; i < p.length; i += step) { if (p[i] < x0) x0 = p[i]; if (p[i] > x1) x1 = p[i]; if (p[i + 1] < y0) y0 = p[i + 1]; if (p[i + 1] > y1) y1 = p[i + 1]; }
       return rect(x0, y0, x1, y1, d);
     };
-    // the exact first, middle and last points: a stroke that moves or changes changes them
-    const sig = (p, step) => { const n = p.length, m = step * Math.floor(n / (2 * step)); return `${n}:${p[0]},${p[1]},${p[m]},${p[m + 1]},${p[n - step]},${p[n - step + 1]}`; };
-    for (const b of page.bands || []) items.push({ band: b, key: `b${b.color}:${sig(b.points, 2)}`, box: extent(b.points, 2, 2) });
+    // keys (pen-entries.js): the exact first, middle and last points, so a stroke that moves
+    // or changes gets another
+    for (const b of page.bands || []) items.push({ band: b, key: bandKey(b), box: extent(b.points, 2, 2) });
     // the box from the points themselves: a word's laid-out box can be narrower than its ink,
     // and a stroke drawn anew only inside a too small box leaves a seam of old ink around it
     page.strokes.forEach((q, i) => {
       if (!q.length) return;
-      const st = page.styles ? page.styles[i] : null;
-      items.push({ i, key: `${st ? `${st.color || ''}${st.bold ? '+' : ''}` : ''}:${sig(q, 3)}`, box: extent(q, 3, pad) });
+      items.push({ i, key: strokeKey(page, i), box: extent(q, 3, pad) });
     });
     return items;
   }
-  // A page's items for one look and width, kept with the page object: the layout worker hands
-  // a page that came out as before back as the same object, and the pen asks every frame.
-  const itemCache = new WeakMap();
+  // A page's items for one look and width, kept for the pages drawn last (the layout worker
+  // hands a page that came out as before back as the same object, and the pen asks every
+  // frame); only these pages have any: a long text scrolled through keeps no items of the
+  // pages far behind.
+  const ITEM_PAGES = 16;
+  const itemCache = new Map();
   function itemsOf(page, o) {
     const tag = `${o.pw}|${o.look.pen}|${o.look.width}`;
     let c = page ? itemCache.get(page) : null;
-    if (c && c.tag === tag) return c;
-    const list = pageItems(page, o), stroke = new Int32Array(page ? page.strokes.length : 0).fill(-1), band = [];
-    list.forEach((it, k) => { if (it.band) band.push(k); else stroke[it.i] = k; });
-    c = { tag, list, stroke, band };
-    if (page) itemCache.set(page, c);
+    if (c && c.tag === tag) { itemCache.delete(page); itemCache.set(page, c); return c; }
+    c = { tag, list: pageItems(page, o) };
+    if (page) {
+      itemCache.delete(page);
+      itemCache.set(page, c);
+      if (itemCache.size > ITEM_PAGES) itemCache.delete(itemCache.keys().next().value);
+    }
     return c;
   }
 
@@ -274,16 +281,20 @@ export function createPageView(deps) {
   // Pages near the viewport (one screen height around it) are drawn; P.done holds the pages
   // whose canvas shows the current document and look, so scrolling past drawn pages runs no
   // drawing at all.
-  const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
+  const frameOf = new WeakMap();      // a page's element -> its index
+  const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((list) => {
     let need = false;
-    for (const e of entries) {
-      const i = P.frames.findIndex((f) => f.wrap === e.target);
-      if (i < 0) continue;
+    for (const e of list) {
+      const i = frameOf.get(e.target);
+      if (i === undefined || !P.frames[i] || P.frames[i].wrap !== e.target) continue;
       if (e.isIntersecting) { P.near.add(i); P.frames[i].seen = ++P.seen; if (!P.done.has(i)) need = true; } else P.near.delete(i);
     }
     if (need) schedule();
   }, { root: el.stage, rootMargin: '100% 0px' }) : null;
 
+  // A page's canvas goes to the painter (in the paint worker: handed over) when it is first
+  // drawn: a long text has many pages that are never drawn at all.
+  let labels = -1;              // the page count the pages' labels say
   function frames(n) {
     while (P.frames.length < n) {
       const wrap = document.createElement('div');
@@ -292,26 +303,44 @@ export function createPageView(deps) {
       canvas.setAttribute('aria-hidden', 'true');
       wrap.append(canvas);
       el.pages.insertBefore(wrap, el.pick);
-      const f = { wrap, canvas, id: `page${P.frames.length}`, key: '', drawn: new Map(), seen: 0 };
-      painter.attach(f.id, canvas);
+      const f = { wrap, canvas, id: `page${P.frames.length}`, key: '', drawn: new Map(), seen: 0, attached: false };
+      frameOf.set(wrap, P.frames.length);
       P.frames.push(f);
       if (io) io.observe(wrap); else P.near.add(P.frames.length - 1);
     }
     while (P.frames.length > n) {
       const f = P.frames.pop();
-      painter.run([{ op: 'free', id: f.id }]);
+      if (f.attached) painter.run([{ op: 'free', id: f.id }]);
       if (io) io.unobserve(f.wrap);
       f.wrap.remove();
       P.near.delete(P.frames.length); P.done.delete(P.frames.length);
       if (P.held && P.held.page >= P.frames.length) P.held = null;
     }
-    P.frames.forEach((f, i) => { const t = `Seite ${i + 1} von ${n}`; if (f.label !== t) { f.label = t; f.wrap.setAttribute('aria-label', t); } });
+    if (labels !== n) { labels = n; P.frames.forEach((f, i) => { const t = `Seite ${i + 1} von ${n}`; if (f.label !== t) { f.label = t; f.wrap.setAttribute('aria-label', t); } }); }
     if (el.empty.parentNode !== P.frames[0].wrap) P.frames[0].wrap.append(el.empty);   // the hint sits in the first page's top margin
   }
 
   function schedule() {
     if (P.raf || !P.visible) return;
     P.raf = requestAnimationFrame((t) => { P.raf = 0; paint(t); });
+  }
+
+  // Whole pages in the paint worker at a time: a page drawn whole takes it 115-150 ms
+  // (Bleistift), and pages flung past would queue up behind each other (and every answer
+  // behind them: paint-worker.js ANSWER_MS).  The others wait for their turn, the nearest
+  // first; a frame's small steps (the pen, new strokes) never wait.  Drawn on the main
+  // thread, a page is drawn when it is asked for, as always.
+  const FLIGHT = 2;
+  const draws = { flight: 0, held: false, waiters: [] };    // whole pages sent, not drawn yet; a page held back
+  const drawsSettled = () => { for (const w of draws.waiters.splice(0)) w(); };
+  function drawn(sent) {
+    draws.flight -= sent;
+    if (!draws.held) return;
+    if (P.visible && P.active) schedule(); else { draws.held = false; drawsSettled(); }
+  }
+  // painted() (view.js) waits for the pages held back too, and for a frame about to draw
+  if (painter.pending) {
+    painter.pending(() => (P.visible && P.active && (draws.held || (P.raf && !document.hidden)) ? new Promise((r) => draws.waiters.push(r)) : null));
   }
 
   // ---------- the pen ----------
@@ -323,51 +352,28 @@ export function createPageView(deps) {
   // entry at the frontier is drawn as far as the pen has got (the quick sheet's hold / unhold:
   // the box under it is kept and put back every frame), and nothing is drawn while its pieces
   // can still move (`settled`).  Pieces kept by an update are there at once; a piece written
-  // again after the pen went past it is written by the pen once more (`redo`).
+  // again after the pen went past it is written by the pen once more (`redo`).  The entries
+  // and the pen's place in them: pen-entries.js (P.G: they hold the document shown, null: they
+  // take it anew in the next frame).
 
   const penOf = () => (P.view ? P.view.pen : null);
   const engaged = (pen) => !!pen && (!!pen.frontier || pen.redo.size > 0);
   const penState = (on, kept = null) => ({ frontier: on ? { q: 0, k: 0 } : null, kept, redo: new Map(), used: on, cur: null, last: 0, end: null, v: 0, log: [] });
   const animateOn = () => (P.settings.animate === null ? !reduced.matches : !!P.settings.animate);
 
-  /** The entries of the document in reading order, with what the pen needs of each. */
-  function buildG(o) {
-    const N = o.doc.total, rank = new Int32Array(N + 1), G = [];
-    o.doc.pages.forEach((page, p) => {
-      const ord = P.order[p], c = itemsOf(page, o);
-      if (!ord) return;
-      for (let j = 0; j < ord.length; j += 4) {
-        const i = ord[j], k = i < 0 ? c.band[-1 - i] : c.stroke[i];
-        if (k === undefined || k < 0) continue;
-        const owner = ord[j + 2];
-        G.push({ p, i, k, key: `${p}/${c.list[k].key}`, need: ord[j + 1], owner, pts: ord[j + 3], rank: rank[owner < 0 ? N : owner]++ });
-      }
-    });
-    P.Gppp = o.doc.placed ? G.reduce((a, e) => a + e.pts, 0) / o.doc.placed : 0;
-    return G;
-  }
-
-  const before = (pen, e) => !pen.frontier || e.owner < pen.frontier.q || (e.owner === pen.frontier.q && e.rank < pen.frontier.k);
-  function shownBy(pen, e) {
-    if (pen.frontier && e.need > P.settled) return false;
-    const rd = pen.redo.get(e.owner);
-    if (rd) return rd.has(e.key);
-    return (pen.kept && pen.kept[e.owner] === 1) || before(pen, e);
+  const entries = new PenEntries();
+  /** The entries take the document shown (P.G: they hold it), with the points per piece. */
+  function takeDoc(doc) {
+    entries.update(doc, P.order);
+    P.G = entries;
+    P.Gppp = doc.placed ? entries.total / doc.placed : 0;
   }
   /** The entry the pen writes next: a rewritten piece first, then the one at the frontier;
    *  null where the next one's pieces are not settled (the pen rests) or nothing is left. */
-  function nextEntry(pen) {
-    if (pen.redo.size) for (const e of P.G) { const rd = pen.redo.get(e.owner); if (rd && !rd.has(e.key) && (!pen.frontier || e.need <= P.settled)) return e; }
-    if (!pen.frontier) return null;
-    for (const e of P.G) {
-      if (before(pen, e) || pen.redo.has(e.owner) || (pen.kept && pen.kept[e.owner] === 1)) continue;
-      return e.need <= P.settled ? e : null;
-    }
-    return null;
-  }
+  const nextEntry = (pen) => entries.next(pen, P.settled);
   function pass(pen, e, now) {
     const rd = pen.redo.get(e.owner);
-    if (rd) rd.add(e.key); else pen.frontier = { q: e.owner, k: e.rank + 1 };
+    if (rd) rd.add(e.key); else entries.pass(pen, e);
     if (pen.log.length < LOG_MAX) pen.log.push([e.p, e.i, e.owner, Math.round(now), e.key]);
   }
 
@@ -376,9 +382,9 @@ export function createPageView(deps) {
   function penTick(pen, now) {
     const dt = pen.last && !P.paused ? Math.min(0.1, Math.max(0, (now - pen.last) / 1000)) : 0;
     pen.last = now;
+    entries.sync(pen, P.settled);
     // what is written but not yet on the page, in points
-    let waiting = 0;
-    for (const e of P.G) if (!shownBy(pen, e) && (pen.redo.has(e.owner) || (!pen.frontier || e.need <= P.settled))) waiting += e.pts;
+    let waiting = entries.waiting(pen, P.settled);
     if (pen.cur) waiting -= pen.cur.pos;
     // paused: the stroke on its way is finished and a rewritten piece written, nothing else
     const halt = paused();
@@ -405,7 +411,7 @@ export function createPageView(deps) {
       adv -= left; pen.cur = null;
       pass(pen, e, now);
     }
-    for (const [piece, rd] of pen.redo) if (!P.rewriting.has(piece) && !P.G.some((e) => e.owner === piece && !rd.has(e.key))) pen.redo.delete(piece);
+    entries.redoDone(pen, P.rewriting);
     const e = nextEntry(pen);
     if (!e || !may(e)) {
       pen.cur = null;
@@ -438,7 +444,25 @@ export function createPageView(deps) {
     return { doc, pw, ph: Math.round(pw * PAGE.height / PAGE.width), look: l, colors: lookColors(l), key: [pw, lookKey(l), doc.settings.paper, doc.settings.size].join('#') };
   }
 
+  // Pages whose canvas holds a drawing (f.key set), kept apart so that a frame looks at
+  // these and the ones near the view, not at every page of a long text.
+  const keyed = new Set();
+  function keyedPages() {
+    const out = [];
+    for (const i of keyed) { if (i < P.frames.length && P.frames[i].key) out.push(i); else keyed.delete(i); }
+    return out.sort((a, b) => a - b);
+  }
+  let workMax = 0;              // the most entries the pen looked at in a frame (debug: pen.work)
+
   function paint(now = performance.now()) {
+    draws.held = false;
+    const w0 = entries.work;
+    paintFrame(now);
+    workMax = Math.max(workMax, entries.work - w0);
+    if (!draws.held) drawsSettled();
+  }
+
+  function paintFrame(now) {
     if (!P.visible || !P.active) return;
     if (!P.doc) emptyLayout();
     if (P.stale) relayout();
@@ -447,19 +471,24 @@ export function createPageView(deps) {
     frames(n);
     const o = drawing(doc);
     if (!o) return;
-    const l = o.look;
     // the pen: what each page shows (null: all of it), and the entry on its way
     const pen = penOf();
     let cur = null, shown = null;
     if (engaged(pen)) {
-      const tag = `${o.pw}|${l.pen}|${l.width}`;
-      if (!P.G || P.Gtag !== tag) { P.G = buildG(o); P.Gtag = tag; }
+      if (!P.G) takeDoc(doc);
       cur = penTick(pen, now);
-    }
+    } else if (!P.G && entries.length) entries.clear();     // they would hold an old document
     if (engaged(pen)) {
-      shown = doc.pages.map((page) => new Uint8Array(itemsOf(page, o).list.length));
-      for (const e of P.G) if (shownBy(pen, e)) shown[e.p][e.k] = 1;
-      shown.forEach((s, i) => { const was = P.shown[i]; if (!was || was.length !== s.length || was.some((v, k) => v !== s[k])) P.done.delete(i); });
+      // what the pages near the view and the ones drawn show: any other page is drawn whole
+      // once it comes near (P.done only ever holds drawn pages)
+      shown = new Array(doc.pages.length);
+      const see = (i) => {
+        if (i >= doc.pages.length || shown[i]) return;
+        const s = shown[i] = entries.shown(pen, P.settled, i), was = P.shown[i];
+        if (!was || was.length !== s.length || was.some((v, k) => v !== s[k])) P.done.delete(i);
+      };
+      for (const i of P.near) see(i);
+      for (const i of keyedPages()) see(i);
     } else if (P.shown.length) P.done.clear();
     P.shown = shown || [];
     if (P.finished) { P.finished = false; finished(); }
@@ -469,7 +498,7 @@ export function createPageView(deps) {
     // (a kept page away from the view too: scrolling to it should draw nothing)
     const far = [];
     if (!engaged(pen) && pen && pen.used && P.phase !== 'writing' && !P.rewriting.size) {
-      P.frames.forEach((f, i) => { if (i < n && f.key === o.key && !f.canon) { f.key = ''; P.done.delete(i); if (!P.near.has(i)) far.push(i); } });
+      for (const i of keyedPages()) { const f = P.frames[i]; if (i < n && f.key === o.key && !f.canon) { f.key = ''; P.done.delete(i); if (!P.near.has(i)) far.push(i); } }
     }
     // the pages on the screen first, then the ones about to come into view
     const mid = el.stage.scrollTop + el.stage.clientHeight / 2;
@@ -480,10 +509,18 @@ export function createPageView(deps) {
     const h = P.held;
     const keepHold = h && cur && h.key === cur.e.key && !todo.includes(h.page) && P.frames[h.page] && P.frames[h.page].key === o.key;
     if (h && !keepHold) { if (P.frames[h.page]) steps.push({ op: 'unhold', id: P.frames[h.page].id, keep: false }); P.held = null; }
-    for (const i of todo) steps.push(...drawPage(i, o, shown ? shown[i] : null));
+    // a whole page near the view waits while FLIGHT of them are on their way to the worker
+    const limited = painter.offThread;
+    let sent = 0;
+    for (const i of todo) {
+      if (limited && P.near.has(i) && P.frames[i].key !== o.key && draws.flight + sent >= FLIGHT) { draws.held = true; continue; }
+      const s = drawPage(i, o, shown ? shown[i] : null);
+      if (s.length && s[0].op === 'size') sent++;
+      steps.push(...s);
+    }
     if (cur && P.done.has(cur.e.p) && P.frames[cur.e.p].key === o.key) steps.push(...penSteps(cur, o, keepHold));
     P.cur = cur; P.paintedDoc = doc;
-    painter.run(steps);
+    if (sent) { draws.flight += sent; painter.run(steps, () => drawn(sent)); } else painter.run(steps);
     keep();
     el.empty.hidden = !!(P.run && doc.placed) || P.phase === 'writing';
     placeMarks();
@@ -557,6 +594,8 @@ export function createPageView(deps) {
     const steps = [];
     // canon: the canvas is the page drawn whole (bands, then the strokes in their order)
     if (fresh) {
+      if (!f.attached) { painter.attach(f.id, f.canvas); f.attached = true; }
+      keyed.add(i);
       // cleared first: the paper ends inside the last device row (297 mm at 663 px: 937.7
       // rows), and paper drawn over paper leaves that row darker than paper drawn once
       steps.push({ op: 'size', id: f.id, w: o.pw, h: o.ph }, { op: 'clear', id: f.id }, { op: 'page', id: f.id, doc: paper, scale, look: o.look, colors: o.colors });
@@ -584,7 +623,7 @@ export function createPageView(deps) {
   /** Pages that scrolled away keep their canvas, KEEP_PAGES in all, the ones seen last
    *  first; the others give their memory back. */
   function keep() {
-    const kept = P.frames.map((f, i) => ({ f, i })).filter(({ f }) => f.key);
+    const kept = keyedPages().map((i) => ({ f: P.frames[i], i }));
     if (kept.length <= KEEP_PAGES) return;
     kept.sort((a, b) => (P.near.has(b.i) - P.near.has(a.i)) || b.f.seen - a.f.seen);
     for (const { f, i } of kept.slice(KEEP_PAGES)) {
@@ -1458,7 +1497,10 @@ export function createPageView(deps) {
     // shown: the document of the last frame drawn (a newer layout may have come since)
     let doc = shown && P.paintedDoc ? P.paintedDoc : P.doc;
     const base = doc;
-    const vis = shown && P.shown[i];
+    let vis = shown && P.shown[i];
+    // a page the last frame did not look at (far from the view, not drawn): what it shows now
+    const pen = penOf();
+    if (shown && !vis && i < P.shown.length && P.G && P.paintedDoc === P.doc && engaged(pen)) vis = entries.shown(pen, P.settled, i);
     if (vis && doc.pages[i]) {
       const page = doc.pages[i], list = itemsOf(page, { doc, pw, ph: c.height, look: l }).list.filter((_, k) => vis[k]);
       const st = list.filter((it) => !it.band);
@@ -1497,7 +1539,15 @@ export function createPageView(deps) {
           return {
             engaged: engaged(pen), used: !!(pen && pen.used), frontier: pen && pen.frontier ? { ...pen.frontier } : null, settled: P.settled,
             log: pen ? pen.log.slice() : [], cur: P.cur ? [P.cur.e.p, P.cur.e.i, Math.floor(P.cur.pos)] : null,
-            order: d && pen && drawing(d) ? buildG(drawing(d)).map((e) => [e.p, e.i, e.owner, e.need, shownBy(pen, e) ? 1 : 0, e.key]) : [],
+            order: d && pen && drawing(d) ? (() => {
+              const all = new PenEntries(), out = [];
+              all.update(d, P.order);
+              P.Gppp = d.placed ? all.total / d.placed : 0;
+              for (let j = 0; j < all.length; j++) out.push([all.P[j], all.I[j], all.O[j], all.need[j], all.shownBy(pen, j, P.settled) ? 1 : 0, all.key(j)]);
+              return out;
+            })() : [],
+            // the most entries the pen looked at in one frame since the last call
+            work: (() => { const w = workMax; workMax = 0; return w; })(), entries: entries.length,
             showing: P.view === r, follow: P.follow, asked: r ? r.asked : 0, kept: r ? r.kept : 0, label: el.write.textContent, now: !el.now.hidden,
             paused: paused(), stop: el.cancel.hidden ? null : el.cancel.textContent.trim(), restart: el.restart ? !el.restart.hidden : false,
             canon: P.frames.map((f) => !!f.canon), live: !el.live.hidden, liveDir: el.live.dataset.dir || null,

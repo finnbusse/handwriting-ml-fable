@@ -1411,6 +1411,107 @@ async function liveArrow(browser, server) {
   await ctx.close();
 }
 
+// A text far longer than the text field takes (40 000 characters): one paragraph again and
+// again, so that the engines write each of its pieces once and a stand-in gives the same ink
+// back at once for every later piece of the same text (any other message goes to the engine).
+const GARDEN = 'Im Garten stehen Ahorn, Birke und Eiche. Unter der Linde liegt ein Weg aus Kies. Am Abend singt die Amsel im Holunder, und der Wind geht durch die Tanne.';
+const VERY_LONG = Array.from({ length: 400 }, () => GARDEN).join('\n\n');
+const INSTANT_ENGINE = `{ const W = window.Worker, got = new Map();
+  window.Worker = class extends W {
+    constructor(u, o) { super(u, o); this.__url = String(u); this.__asked = new Map(); this.__f = null; }
+    set onmessage(f) {
+      if (!/engine/.test(this.__url)) { super.onmessage = f; return; }
+      this.__f = f;
+      super.onmessage = (e) => { const m = e.data; if (m && m.type === 'done' && this.__asked.has(m.id)) got.set(this.__asked.get(m.id), m.result); f(e); };
+    }
+    postMessage(m, t) {
+      if (/engine/.test(this.__url) && m && m.type === 'write') {
+        const r = got.get(m.text);
+        if (r) { setTimeout(() => { if (this.__f) this.__f({ data: { type: 'done', id: m.id, result: structuredClone(r) } }); }); return; }
+        this.__asked.set(m.id, m.text);
+      }
+      return t === undefined ? super.postMessage(m) : super.postMessage(m, t);
+    }
+  }; }`;
+
+/** A text of 62 000 characters, Bleistift: every piece placed; the pen looks at few of its
+ *  entries in a frame however long the text; pages far from the view give their canvas's
+ *  memory back; a fling through all pages keeps the paint worker answering (a whole page is
+ *  sent to it only when it has drawn the ones before), and the page then shown is right. */
+async function longPages(browser, server) {
+  const hf = await modelRepo();
+  // the paint worker's answer waited for 1 s (+1 s) instead of 5 s: pages flung past queued
+  // up in it would have it given up for slow
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init: `${FIXED_DAY}\n${INSTANT_ENGINE}\nself.HW_TEST_LIMITS = { paintAnswer: 1000 };`, dsf: 1 });
+  await ready(page);
+  await page.click('.gen-modes [data-mode="seite"]');
+  await pick(page, 'pen', 'bleistift');
+  await page.click('#gen-style-btn');
+  await page.evaluate((t) => { const e = document.getElementById('pg-text'); e.value = t; e.dispatchEvent(new Event('input', { bubbles: true })); }, VERY_LONG);
+  // the pen held where it stands while all is written
+  await page.evaluate(() => window.__hw.generate.pageDebug().pause(true));
+  const t0 = Date.now();
+  await writeSeeded(page);
+  const writing = () => page.evaluate(() => !document.getElementById('pg-cancel').hidden);
+  const shownPages = () => page.evaluate(() => document.querySelectorAll('#pg-pages .pg-page').length);
+  await L.until(writing, 30000, 100);
+  // once ten pages are laid out (their entries taken once, as any layout takes them), every
+  // frame looks at what changed: the work counted from here on
+  await L.until(async () => (await shownPages()) >= 10 || !(await writing()), 240000, 100);
+  const from = await page.evaluate(() => { const g = window.__hw.generate.pageDebug(); return { work: g.pen.work, pages: g.pages, entries: g.pen.entries }; });
+  await L.until(async () => !(await writing()), 240000, 500);
+  const written = Date.now() - t0;
+  // laid out with every piece (cheap to ask: the whole debug view holds every word)
+  await L.until(() => page.evaluate(() => /^\d+ Seiten/.test(document.getElementById('pg-info').textContent)), 60000, 250);
+  await page.waitForTimeout(500);
+  const d = await dbg(page);
+  const chars = VERY_LONG.length;
+  L.check('long text: every piece placed, many pages', chars > 60000 && d.placed === d.total && d.total > 2000 && d.pages > 20 && d.pen.engaged, JSON.stringify({ chars, placed: d.placed, total: d.total, pages: d.pages, written }));
+  L.check('long text, the pen held: a frame looks at a few pages\' entries, not all', d.pen.entries > 5000 && d.pages - from.pages >= 10 && d.pen.work < d.pen.entries / 4, JSON.stringify({ work: d.pen.work, entries: d.pen.entries, from }));
+  // let go: the pen, behind its deadline, writes all at once, in one frame
+  const t1 = Date.now();
+  await page.evaluate(() => window.__hw.generate.pageDebug().pause(false));
+  await L.until(() => page.evaluate(() => document.getElementById('pg-now').hidden), 60000, 100);
+  const burst = Date.now() - t1;
+  const d2 = await dbg(page);
+  L.check('long text, the pen let go: all written at once, its work linear in the entries', !d2.pen.engaged && d2.pen.work <= 6 * d2.pen.entries && burst < 20000, JSON.stringify({ work: d2.pen.work, entries: d2.pen.entries, burst }));
+
+  // ---- scrolled through slowly: the pages behind give their memory back ----
+  const sizes = () => page.evaluate(async () => {
+    await window.__hw.generate.painted();
+    const cs = [...document.querySelectorAll('#pg-pages .pg-page canvas')];
+    return { n: cs.length, held: cs.filter((c) => c.width * c.height > 1).length, one: cs.filter((c) => c.width === 1 && c.height === 1).length, px: cs.reduce((s, c) => s + c.width * c.height, 0), page: Math.max(...cs.map((c) => c.width * c.height)), drawn: window.__hw.generate.pageDebug().drawn.filter(Boolean).length };
+  });
+  const n = d2.pages;
+  for (let k = 0; k < n; k++) {
+    await page.evaluate(async (k) => { const s = document.getElementById('pg-stage'); s.scrollTop = document.querySelectorAll('#pg-pages .pg-page')[k].offsetTop; await window.__hw.generate.painted(); }, k);
+  }
+  await page.waitForTimeout(300);
+  const s1 = await sizes();
+  // near the view: the page shown and one screen above and below it (three or four pages),
+  // and three pages kept (KEEP_PAGES)
+  L.check('long text, scrolled to the end: only the pages near and three kept hold a canvas, the rest is 1×1', s1.n === n && s1.held <= 8 && s1.one === n - s1.held && s1.drawn <= s1.held && s1.px <= 8 * s1.page * 1.05, JSON.stringify(s1));
+
+  // ---- a fling from the top to the end, a page a frame ----
+  await page.evaluate(async () => { document.getElementById('pg-stage').scrollTop = 0; await window.__hw.generate.painted(); });
+  const fling = await page.evaluate(async () => {
+    const g = window.__hw.generate, s = document.getElementById('pg-stage');
+    for (const w of document.querySelectorAll('#pg-pages .pg-page')) { s.scrollTop = w.offsetTop; await new Promise((r) => requestAnimationFrame(r)); }
+    const t = performance.now();
+    await g.painted();
+    return { ms: Math.round(performance.now() - t), mode: g.painter.status.mode, why: g.painter.status.why };
+  });
+  await page.waitForTimeout(300);
+  const text = await page.evaluate(() => window.__hw.diag());
+  L.check('long text, flung through: the paint worker still draws, nothing given up for slow', fling.mode === 'worker' && !/keine Antwort beim Zeichnen/.test(text), JSON.stringify(fling));
+  const c = await canvasData(page, n - 1);
+  L.check('long text, flung through: the last page is the page drawn whole', c.diff === 0 && c.big === 0 && c.w > 1, JSON.stringify(c));
+  const s2 = await sizes();
+  L.check('long text, flung through: still only the pages near and three kept hold a canvas', s2.held <= 8 && s2.px <= 8 * s2.page * 1.05, JSON.stringify(s2));
+  L.check('long text: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
+  await ctx.close();
+}
+
 (async () => {
   const server = await L.start();
   const browser = await L.launch();
@@ -1423,7 +1524,7 @@ async function liveArrow(browser, server) {
     // here, one after the other.
     const GROUPS = {
       1: [[tablet, workersAgree, robustness, rich], [penWrites, penSlow, followBack]],
-      2: [[table, unwrap, plainSame, penSwitch, phoneDark, zoom], [pause, update, liveArrow]],
+      2: [[table, unwrap, plainSame, penSwitch, phoneDark, zoom], [pause, update, liveArrow, longPages]],
     };
     const group = process.env.PAGE_GROUP;
     if (group && !GROUPS[group]) throw new Error(`PAGE_GROUP: ${Object.keys(GROUPS).join(' or ')}`);

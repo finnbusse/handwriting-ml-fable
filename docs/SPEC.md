@@ -362,7 +362,8 @@ short for a freshly started Firefox on a slow machine, seen once on a runner), a
 then every call waits in order. No answer, an `error` or `messageerror` event or a
 "not ok" ends it: everything is drawn on the main thread. While it draws, the same
 events, a drawing step that throws inside the worker (caught there and reported) or
-a flush or check not answered within 5 s (+1 s) mean it is lost: it is ended, every
+a flush or check not answered within 5 s (+1 s; each list it reports drawn starts
+the wait anew) mean it is lost: it is ended, every
 canvas it had is replaced in the page by a fresh one (same class, style,
 attributes), and both views draw everything again from their own state (`onLost`),
 so what is written stays, a running pen goes on, pause and Fortsetzen still work and
@@ -598,7 +599,11 @@ reloaded.
   and the hand is off the page (see the pen below). Pages within one screen height of the
   viewport are drawn (each at most 8 Mpx), a page only with its new words while
   the text grows; a drawn page keeps its canvas when it scrolls away (three in
-  all), so scrolling draws nothing. The piece picked for rewriting is a box
+  all), so scrolling draws nothing; any other gives its memory back (its canvas made
+  1 × 1: at 0 × 0 its last frame stayed). A page's canvas goes to the painter when it
+  is first drawn, and the paint worker is sent at most two whole pages at a time, the
+  next when it has drawn one, the nearest first, so a fling through a long text does
+  not queue them up (tested on 62 000 characters). The piece picked for rewriting is a box
   laid over the page (CSS `mix-blend-mode`), not drawn. The status reads
   "schreibt … 26 von 79 · Seite 2 · noch etwa 2 Min." with a bar; the time left
   is (time so far / pieces done) × pieces left, shown once every worker has
@@ -637,7 +642,12 @@ reloaded.
   before the rule for marks); tested in the browser with one engine and pieces 250 ms
   apart. Its place is
   the piece of the entry and how many entries of that piece came before, so it survives
-  a new layout. The view follows the pen (also upwards, after an update) until the
+  a new layout. The entries are kept from one layout to the next from the first page
+  that changed, and the pen keeps its place in them (`pen-entries.js`): a frame looks at
+  the pages it draws and the entries around the pen, however long the text, and what it
+  writes and shows is entry for entry what the earlier app's walk over all of them gave
+  (checked in Node, also on 400 000 characters). The view follows the pen (also
+  upwards, after an update) until the
   writer scrolls (a wheel, a finger moved on the page). It takes the following up again
   once the line being written is back in view, no finger is on the page and the
   scrolling has rested for 250 ms: whoever scrolls to the pen, or waits for it further
