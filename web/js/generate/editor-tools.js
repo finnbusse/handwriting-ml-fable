@@ -488,15 +488,22 @@ export function listKey(key, text, start, end, format = 'markdown') {
 const STORE_KEY = 'hw.pageEditor';
 const WIDE = '(min-width: 900px)';
 
-// An edit this long, or over more lines than this, goes in at once (commit).
-const BIG_EDIT = 2000, BIG_LINES = 20;
-const manyLines = (s) => { let n = 0; for (let i = s.indexOf('\n'); i >= 0; i = s.indexOf('\n', i + 1)) if (++n > BIG_LINES) return true; return false; };
+// Chromium puts an inserted text in through its editing line by line, an input event
+// each, and each of them costs about as much as the whole field: a change of n lines in a
+// field of m characters takes about n × m × 0.03 µs on a desktop (100 lines in 100 000
+// characters: a third of a second), four times that on a slow phone.  A change of more
+// than this many lines × characters (about a second here) goes in at once (commit).
+const SLOW_EDIT = 30e6;
+const slowEdit = (s, chars) => { const most = SLOW_EDIT / Math.max(1, chars); let n = 0; for (let i = s.indexOf('\n'); i >= 0; i = s.indexOf('\n', i + 1)) if (++n > most) return true; return false; };
+// The changes put in at once that Strg+Z can take back (the browser's undo cannot).
+const OWN_UNDO = 10;
 // Above this many characters before the caret, showCaret measures the lines before the
 // caret's own in stretches of about STRETCH characters and keeps what it measured.
 const FAR_CARET = 20000, STRETCH = 4000;
-// A text file larger than this is not read (a log or a dump picked by mistake would hold
-// the page for minutes): 32 million characters are weeks of writing.
-const FILE_MAX = 32 * 1024 * 1024;
+// A text file larger than this is not read: 2 MB are about two million characters, over
+// a thousand handwritten pages.  A log picked by mistake would be kept as the text and
+// hold the page for seconds at every start (16 MB: 12 s on a desktop).
+const FILE_MAX = 2 * 1024 * 1024;
 
 /** The text of a text file: UTF-8 (a BOM dropped), UTF-16 with its BOM, else the older
  *  Windows encoding German texts were saved in; null for what is no text (a NUL in it). */
@@ -537,30 +544,98 @@ export function createEditor({ text, root, format, note = () => {} }) {
     layout();
   }
 
+  /** The part of value that differs from the field's text: [from, to in the field, the
+   *  new part]. */
+  function differ(value) {
+    const old = text.value;
+    let p = 0;
+    const n = Math.min(old.length, value.length);
+    while (p < n && old[p] === value[p]) p++;
+    let q = 0;
+    while (q < n - p && old[old.length - 1 - q] === value[value.length - 1 - q]) q++;
+    return [p, old.length - q, value.slice(p, value.length - q)];
+  }
+
+  // Chromium keeps its own undo steps over a value set by a script (a change put in at once,
+  // a file, the example), where they no longer fit: an undo there does nothing or puts old
+  // text in somewhere, a redo after it puts old text in again at the end.  So its undo and
+  // redo are let through only while the text is as its own editing left it (mine), and its
+  // undo not back past the text that its editing took up again after a script's change
+  // (start; none if it had not edited before); after a script's change (stale) only once it
+  // edits again.  An undo that changed nothing shows that the rest is of no use either.
+  let mine = null, start = null, stale = false, pre = null;
+  /** The browser's editing goes on from value. */
+  const editing = (value) => { if (mine === null) start = null; else if (stale || value !== mine) start = value; };
+  text.addEventListener('beforeinput', (e) => {
+    const t = e.inputType;
+    if (t !== 'historyUndo' && t !== 'historyRedo') { editing(text.value); return; }
+    const v = text.value;
+    if (stale || (mine !== null && v !== mine) || (t === 'historyUndo' && v === start)) { e.preventDefault(); return; }
+    pre = v;
+  });
+  text.addEventListener('input', (e) => {
+    if (!e.isTrusted) return;
+    const v = text.value, t = e.inputType || '';
+    if (t === 'historyUndo' && v === pre) stale = true;
+    else if (!t.startsWith('history')) stale = false;
+    mine = v;
+    pre = null;
+  });
+
+  // The changes put in at once (setRangeText, a file) leave the browser's undo of no use, for
+  // them and all before them.  The editor keeps them itself, the last OWN_UNDO: Strg+Z takes
+  // one back (Strg+Umschalt+Z or Strg+Y puts it in again) while the text is as it left it.
+  const undos = [], redos = [];
+  /** value in place of the field's text at once, only the part that changed, with one input
+   *  event of the given type; then the selection set. */
+  function place(value, sel, inputType) {
+    const [from, to, middle] = differ(value);
+    text.setRangeText(middle, from, to, 'end');
+    stale = true;
+    text.dispatchEvent(new InputEvent('input', { bubbles: true, inputType, data: inputType === 'insertText' ? middle : null }));
+    text.setSelectionRange(sel[0], sel[1]);
+  }
+  /** Remembers a change put in at once, for Strg+Z. */
+  function held(before, after, selBefore, selAfter) {
+    const last = undos[undos.length - 1];
+    if (last && last.after === before) before = last.after;       // one copy of the text between two
+    undos.push({ before, after, selBefore, selAfter });
+    if (undos.length > OWN_UNDO) undos.shift();
+    redos.length = 0;
+  }
+  /** Strg+Z (back) or Strg+Umschalt+Z / Strg+Y (in again) on a change put in at once: true
+   *  if it was one. */
+  function ownUndo(back) {
+    const from = back ? undos : redos, to = back ? redos : undos, u = from[from.length - 1];
+    if (!u || text.value !== (back ? u.after : u.before)) return false;
+    from.pop();
+    to.push(u);
+    place(back ? u.before : u.after, back ? u.selBefore : u.selAfter, back ? 'historyUndo' : 'historyRedo');
+    return true;
+  }
+
   /** A new value put in through the browser's editing (undo, input event), only the part
-   *  that changed, then the selection set.  A long or many-line part goes in at once with
-   *  one input event: Chromium puts a text of many lines in line by line, an input event
-   *  each (a mark over 100 000 characters: 1 800 events and 3 s, over 400 000 half a
-   *  minute); the browser's undo does not reach that one edit. */
+   *  that changed, then the selection set.  A change that would take long there (SLOW_EDIT:
+   *  a tool over many lines of a long text; over all of 400 000 characters Chromium takes
+   *  half a minute) goes in at once with one input event, and Strg+Z takes it back through
+   *  the editor's own undo. */
   function commit(r) {
     const old = text.value;
     if (r.text !== old) {
-      let p = 0;
-      const n = Math.min(old.length, r.text.length);
-      while (p < n && old[p] === r.text[p]) p++;
-      let q = 0;
-      while (q < n - p && old[old.length - 1 - q] === r.text[r.text.length - 1 - q]) q++;
-      const middle = r.text.slice(p, r.text.length - q);
+      const [p, to, middle] = differ(r.text);
+      const sel = [text.selectionStart, text.selectionEnd];
       if (document.activeElement !== text) text.focus({ preventScroll: true });
       let done = false;
-      if (middle.length <= BIG_EDIT && !manyLines(middle)) {
-        text.setSelectionRange(p, old.length - q);
+      if (!slowEdit(middle, Math.max(old.length, r.text.length))) {
+        editing(old);
+        text.setSelectionRange(p, to);
         try { done = document.execCommand(middle ? 'insertText' : 'delete', false, middle); } catch (_) { done = false; }
+        if (done) { mine = text.value; stale = false; }
       }
       if (!done || text.value !== r.text) {
-        // no editing command here: set the value (the browser's undo does not reach this)
-        text.setRangeText(middle, p, old.length - q, 'end');
-        text.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: middle }));
+        // no editing command here, or one that would take long: set the value
+        place(r.text, [r.start, r.end], 'insertText');
+        held(old, text.value, sel, [r.start, r.end]);
       }
     }
     text.setSelectionRange(r.start, r.end);
@@ -583,6 +658,11 @@ export function createEditor({ text, root, format, note = () => {} }) {
 
   let shiftEnter = false;
   text.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (undos.length || redos.length)) {
+      const k = String(e.key).toLowerCase();
+      const back = k === 'z' && !e.shiftKey, again = (k === 'z' && e.shiftKey) || (k === 'y' && !e.shiftKey && !e.metaKey);
+      if ((back || again) && ownUndo(back)) { e.preventDefault(); return; }
+    }
     if (e.key === 'Enter') shiftEnter = e.shiftKey;
     if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return;
     const r = listKey(e.shiftKey ? 'ShiftTab' : 'Tab', text.value, text.selectionStart, text.selectionEnd, fmt());
@@ -615,23 +695,52 @@ export function createEditor({ text, root, format, note = () => {} }) {
 
   // "Textdatei öffnen": a text too long for the clipboard (Android hands on about 1 MB)
   // comes in from a file.  It takes the place of the text with one input event, as a paste
-  // does, the caret at its start.
+  // does, the caret at its start.  A text in the field is not lost unasked: a question
+  // first (on a phone there is no way back), and Strg+Z takes the file's text back.
   // (two buttons: under the text in the Formatierung row, above it beside the pages)
   const file = $('pg-file');
+  let ask = null;
+  /** "Text ersetzen?" for the file name: true for Ersetzen, false for Behalten (or Escape). */
+  function replace(name) {
+    if (!ask) {
+      ask = document.createElement('dialog');
+      ask.className = 'dlg';
+      ask.id = 'pg-file-ask';
+      ask.setAttribute('aria-labelledby', 'pg-file-ask-title');
+      ask.innerHTML = '<h2 id="pg-file-ask-title">Text ersetzen?</h2><p></p><div class="actions">'
+        + '<button class="btn" type="button" id="pg-file-keep">Behalten</button>'
+        + '<button class="btn primary" type="button" id="pg-file-replace">Ersetzen</button></div>';
+      document.body.append(ask);
+    }
+    ask.querySelector('p').textContent = `Der Text aus „${name}“ kommt an die Stelle des Textes im Feld.`;
+    return new Promise((resolve) => {
+      const keep = ask.querySelector('#pg-file-keep'), yes = ask.querySelector('#pg-file-replace');
+      const done = (v) => { ask.removeEventListener('close', onClose); keep.onclick = yes.onclick = null; if (ask.open) ask.close(); resolve(v); };
+      const onClose = () => done(false);
+      ask.addEventListener('close', onClose);
+      keep.onclick = () => done(false);
+      yes.onclick = () => done(true);
+      ask.showModal();
+    });
+  }
   if (file) {
     for (const b of [$('pg-open'), $('pg-open-wide')]) if (b) b.addEventListener('click', () => file.click());
     file.addEventListener('change', async () => {
       const f = file.files && file.files[0];
       file.value = '';                          // the same file can be picked again
       if (!f) return;
-      if (f.size > FILE_MAX) { note('Diese Datei ist zu groß für das Textfeld'); return; }
+      if (f.size > FILE_MAX) { note('Diese Datei ist zu groß für das Textfeld (höchstens 2 MB).'); return; }
       let s = null;
       try { s = decodeText(await f.arrayBuffer()); } catch (_) { s = null; }
-      if (s === null) { note('Diese Datei kann ich nicht als Text lesen'); return; }
+      if (s === null) { note('Diese Datei kann ich nicht als Text lesen.'); return; }
+      if (text.value.trim() && text.value !== s && !(await replace(f.name))) return;
+      const old = text.value, sel = [text.selectionStart, text.selectionEnd];
       text.value = s;
+      stale = true;
       text.setSelectionRange(0, 0);
       text.scrollTop = 0;
       text.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+      if (old !== text.value) held(old, text.value, sel, [0, 0]);         // (the field has \n for \r\n)
     });
   }
 
@@ -669,13 +778,18 @@ export function createEditor({ text, root, format, note = () => {} }) {
     box.remove();
     return out;
   }
+  // What was measured holds for the field's width and font as they were, and the font
+  // string stays the same when the web font comes in (font-display: swap) after a
+  // measurement with the one before it: a font loaded since is part of the key.
+  let fontsIn = 0;
+  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', () => { fontsIn++; });
   // A long text: the lines before the caret's own in stretches of about STRETCH characters,
   // cut from the start, so that an edit leaves the stretches before it as they were; each
   // keeps its number of lines on the screen, and only a stretch not seen before is laid out.
-  let stretches = new Map(), stretchStyle = '';
-  function farY(value, end, style, lh) {
+  let stretches = new Map(), stretchKey = '';
+  function farY(value, end, style, key, lh) {
     const from = value.lastIndexOf('\n', end - 1) + 1;
-    if (style !== stretchStyle) { stretches = new Map(); stretchStyle = style; }
+    if (key !== stretchKey) { stretches = new Map(); stretchKey = key; }
     const parts = [];
     for (let a = 0; a < from;) {
       const b = value.indexOf('\n', Math.min(a + STRETCH, from - 1));      // at the latest the line break before the caret's line
@@ -702,8 +816,9 @@ export function createEditor({ text, root, format, note = () => {} }) {
     const cs = getComputedStyle(text), lh = parseFloat(cs.lineHeight) || 25;
     const value = text.value, end = text.selectionEnd;
     const style = `position:absolute;visibility:hidden;left:-9999px;top:0;height:0;box-sizing:border-box;border:0;overflow:hidden;white-space:pre-wrap;width:${text.clientWidth}px;padding:0 ${cs.paddingRight} 0 ${cs.paddingLeft};font:${cs.font};line-height:${lh}px`;
-    if (!caret || caret.end !== end || caret.style !== style || caret.value !== value) {
-      caret = { value, end, style, y: end > FAR_CARET ? farY(value, end, style, lh) : Math.max(heights([value.slice(0, end)], style)[0], lh) };
+    const key = `${style}|${fontsIn}`;
+    if (!caret || caret.end !== end || caret.key !== key || caret.value !== value) {
+      caret = { value, end, key, y: end > FAR_CARET ? farY(value, end, style, key, lh) : Math.max(heights([value.slice(0, end)], style)[0], lh) };
     }
     const y = caret.y;
     const top = text.scrollTop, h = text.clientHeight - 2 * (parseFloat(cs.paddingTop) || 0);

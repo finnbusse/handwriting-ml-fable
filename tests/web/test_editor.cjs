@@ -270,6 +270,28 @@ async function narrow(browser, server) {
 async function tools(browser, server) {
   const { page, ctx, errors } = await open(browser, server, { viewport: { width: 1280, height: 800 } });
   const tap = async (t) => { await page.click(`#pg-marks [data-tool="${t}"]`); };
+  // the browser's own undo in a field only typed in: all of it, a deletion back to empty too
+  await page.focus('#pg-text');
+  await page.keyboard.type('erste Zeile');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('zweite');
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Control+z');
+  const undel = await val(page);
+  await page.keyboard.press('Control+z');
+  L.check('typed, all deleted: Strg+Z brings it back, and goes on back through the typing', undel === 'erste Zeile\nzweite' && 'erste Zeile\nzweite'.startsWith(await val(page)) && (await val(page)) !== undel, JSON.stringify([undel, await val(page)]));
+  // a text set by a script (as "Beispiel einsetzen" does): Chromium's steps from before no
+  // longer fit it, and its redo would put old text in at the end
+  await page.keyboard.type(' und mehr');
+  await page.evaluate(() => { const t = document.getElementById('pg-text'); t.value = 'Neuer Text'; t.setSelectionRange(10, 10); });
+  const hist = [];
+  for (const k of ['Control+z', 'Control+z', 'Control+z', 'Control+Shift+z', 'Control+Shift+z', 'Control+y']) { await page.keyboard.press(k); hist.push(await val(page)); }
+  await page.keyboard.type('!');
+  await page.keyboard.press('Control+z');
+  const typedOn = await val(page);
+  await page.keyboard.press('Control+z');
+  L.check('a text set by a script: Strg+Z and Strg+Umschalt+Z change nothing; what is typed after it is undone, and no further', hist.every((v) => v === 'Neuer Text') && typedOn === 'Neuer Text' && (await val(page)) === 'Neuer Text', JSON.stringify([hist, typedOn, await val(page)]));
   const steps = [
     // [tool, before, after]: on a selection, on a caret, on several lines, and off again
     ['bold', 'ein «Wort» hier', 'ein **«Wort»** hier'], ['bold', null, 'ein «Wort» hier'],
@@ -396,14 +418,78 @@ async function long(browser, server) {
   const ms = Date.now() - t0;
   const all = await page.evaluate((v) => {
     const t = document.getElementById('pg-text'), want = window.__ed.applyTool('bold', v, 0, v.length, 'markdown');
+    window.__orig = v; window.__want = want.text;
     return { same: t.value === want.text, length: t.value.length, sel: [t.selectionStart, t.selectionEnd, want.start, want.end], inputs: window.__ed.inputs };
   }, big);
   L.check(`bold over all of 400 000 characters: right, one input event, in ${ms} ms (under 10 s)`, all.same && all.inputs === 1 && all.sel[0] === all.sel[2] && all.sel[1] === all.sel[3] && ms < 10000, JSON.stringify(all));
-  // many short lines: at once too; a small edit keeps the browser's editing (undo: tools above)
-  await page.evaluate(() => { const t = document.getElementById('pg-text'); t.value = Array.from({ length: 30 }, (_, i) => `Zeile ${i + 1}`).join('\n'); t.focus(); t.select(); window.__ed.inputs = 0; });
+  // that clears the browser's undo; the editor's own takes it back and puts it in again
+  const now = () => page.evaluate(() => { const t = document.getElementById('pg-text'); return { orig: t.value === window.__orig, want: t.value === window.__want, length: t.value.length, sel: [t.selectionStart, t.selectionEnd], inputs: window.__ed.inputs, type: window.__ed.types[window.__ed.types.length - 1] }; });
+  await page.evaluate(() => { window.__ed.inputs = 0; });
+  t0 = Date.now();
+  await page.keyboard.press('Control+z');
+  const back = await now(), backMs = Date.now() - t0;
+  L.check(`Strg+Z after it: the 400 000 characters as they were, selected as before, one input event (${backMs} ms)`, back.orig && back.sel[0] === 0 && back.sel[1] === big.length && back.inputs === 1 && back.type === 'historyUndo' && backMs < 5000, JSON.stringify(back));
+  await page.keyboard.press('Control+Shift+z');
+  const fore = await now();
+  L.check('Strg+Umschalt+Z: the mark in again', fore.want && fore.sel[0] === all.sel[2] && fore.sel[1] === all.sel[3] && fore.type === 'historyRedo', JSON.stringify(fore));
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+y');
+  L.check('Strg+Z, then Strg+Y: in again too', (await now()).want);
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('x');
+  const typedX = (await now()).length;
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  L.check('a letter typed after it: Strg+Z takes the letter back (the browser), then the mark (the editor)', typedX === all.length + 1 && (await now()).orig);
+  // what Chromium still keeps from before (its steps no longer fit the text) is not let through
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  const under = await now();
+  await page.keyboard.press('Control+Shift+z');
+  await page.keyboard.press('Control+Shift+z');
+  await page.keyboard.press('Control+y');
+  const over = await now();
+  L.check('Strg+Z past them changes nothing; Strg+Umschalt+Z puts the mark in again and no old text after it', under.orig && over.want, JSON.stringify([under, over]));
+  // many lines of a long text: at once too (100 lines of 400 000 characters: over a second through Chromium's editing)
+  const hundred = await page.evaluate((v) => {
+    const t = document.getElementById('pg-text'), a = v.indexOf('\n', 200000) + 1;
+    let b = a;
+    for (let i = 0; i < 100; i++) b = v.indexOf('\n', b + 1);
+    t.value = v; t.focus(); t.setSelectionRange(a, b); window.__ed.inputs = 0;
+    return { a, b, want: window.__ed.applyTool('list', v, a, b, 'markdown').text };
+  }, big);
+  t0 = Date.now();
   await page.click('#pg-marks [data-tool="list"]');
-  const lines = await page.evaluate(() => ({ v: document.getElementById('pg-text').value, inputs: window.__ed.inputs }));
-  L.check('a list over 30 lines: one input event', lines.inputs === 1 && lines.v === Array.from({ length: 30 }, (_, i) => `- Zeile ${i + 1}`).join('\n'), JSON.stringify(lines).slice(0, 200));
+  const h = await page.evaluate((w) => ({ same: document.getElementById('pg-text').value === w, inputs: window.__ed.inputs }), hundred.want);
+  L.check(`a list over 100 lines of 400 000 characters: one input event (${Date.now() - t0} ms)`, h.same && h.inputs === 1, JSON.stringify(h));
+  // Everyday edits keep the browser's editing and its undo: what was typed before stays
+  // undoable too.  30 lines typed after a word, all selected, Liste:
+  await page.fill('#pg-text', '');
+  await page.focus('#pg-text');
+  await page.keyboard.type('Hallo Welt');
+  await page.keyboard.press('Enter');
+  const shopping = Array.from({ length: 30 }, (_, i) => `Einkauf ${i + 1}`).join('\n');
+  await page.keyboard.insertText(shopping);
+  const typed = await val(page);
+  await page.keyboard.press('Control+a');
+  await page.evaluate(() => { window.__ed.inputs = 0; });
+  await page.click('#pg-marks [data-tool="list"]');
+  const listed = await page.evaluate(() => ({ v: document.getElementById('pg-text').value, inputs: window.__ed.inputs }));
+  await page.keyboard.press('Control+z');
+  const z1 = await val(page);
+  await page.keyboard.press('Control+z');
+  const z2 = await val(page);
+  L.check('a list over 31 typed lines: through the browser\'s editing; Strg+Z takes it back, a second Strg+Z what was typed before',
+    listed.v === typed.split('\n').map((s) => `- ${s}`).join('\n') && listed.inputs > 1 && z1 === typed && z2 !== typed && typed.startsWith(z2), JSON.stringify({ listed: listed.inputs, z1: z1.length, z2: z2.length, typed: typed.length }));
+  // a letter of 2 500 characters with one line break, all of it made bold
+  const letter = `Liebe Oma,\n${'wir waren heute im Garten und haben viel gelacht. '.repeat(50)}`;
+  await page.fill('#pg-text', letter);
+  const before = await val(page);
+  await page.keyboard.press('Control+a');
+  await page.click('#pg-marks [data-tool="bold"]');
+  const bolded = await val(page);
+  await page.keyboard.press('Control+z');
+  L.check(`bold over a letter of ${before.length} characters: Strg+Z takes it back (the browser's own undo)`, bolded !== before && (await val(page)) === before, JSON.stringify([before.length, bolded.length]));
 
   // The caret of a long text, with the keyboard: found where a hidden copy of all of the
   // text up to it says, but only what changed is laid out again
@@ -421,6 +507,17 @@ async function long(browser, server) {
     return window.__ed.probed;
   });
   L.check('keyboard closed and opened again, nothing typed: nothing laid out', again === 0, String(again));
+  // a font that came in since (the web font after the one before it: the same font string)
+  const font = await page.evaluate(async () => {
+    window.__ed.probed = 0;
+    document.fonts.dispatchEvent(new Event('loadingdone'));
+    window.__vv.h = null; window.__vv.dispatchEvent(new Event('resize'));
+    await new Promise((r) => setTimeout(r, 100));
+    window.__vv.h = 420; window.__vv.dispatchEvent(new Event('resize'));
+    await new Promise((r) => setTimeout(r, 100));
+    return window.__ed.probed;
+  });
+  L.check(`a font loaded since: measured again (${font} characters)`, font > 40000, String(font));
   const pan = await page.evaluate(async () => {
     const x = document.getElementById('pg-text');
     x.scrollTop = 0;
@@ -452,9 +549,29 @@ async function file(browser, server) {
     L.check('the file input takes text files', (await page.getAttribute('#pg-file', 'accept')) === '.txt,.md,.tex,text/plain');
     await page.fill('#pg-text', 'mein Text');
     await page.evaluate(() => { window.__ed.inputs = 0; });
-    await pick(page, '#pg-open-wide', { name: 'brief.txt', mimeType: 'text/plain', buffer: Buffer.from('Grüße aus Köln\r\nzweite Zeile', 'latin1') });
+    // a text in the field: a question first; Behalten (and Escape) keep it
+    const brief = { name: 'brief.txt', mimeType: 'text/plain', buffer: Buffer.from('Grüße aus Köln\r\nzweite Zeile', 'latin1') };
+    await pick(page, '#pg-open-wide', brief);
+    const asked = await page.evaluate(() => { const d = document.getElementById('pg-file-ask'); return d && d.open ? { title: d.querySelector('h2').textContent, text: d.querySelector('p').textContent, focus: document.activeElement.id } : null; });
+    L.check('a file opened over a text: the question "Text ersetzen?" with the file\'s name, Behalten focused', asked && asked.title === 'Text ersetzen?' && asked.text.includes('„brief.txt“') && asked.focus === 'pg-file-keep', JSON.stringify(asked));
+    await page.click('#pg-file-keep');
+    const kept = await state(page);
+    L.check('Behalten: the field\'s text stays, no input event', kept.v === 'mein Text' && kept.inputs === 0 && !(await page.evaluate(() => document.getElementById('pg-file-ask').open)), JSON.stringify(kept));
+    await pick(page, '#pg-open-wide', brief);
+    await page.keyboard.press('Escape');
+    L.check('Escape: kept too', (await state(page)).v === 'mein Text' && !(await page.evaluate(() => document.getElementById('pg-file-ask').open)));
+    await pick(page, '#pg-open-wide', brief);
+    await page.click('#pg-file-replace');
+    await page.waitForTimeout(100);
     const s1 = await state(page);
-    L.check('a file opened: its text in place of the field\'s, line breaks as typed, one input event as a paste, the caret at the start', s1.v === 'Grüße aus Köln\nzweite Zeile' && s1.inputs === 1 && s1.type === 'insertFromPaste' && s1.sel[0] === 0 && s1.sel[1] === 0, JSON.stringify(s1));
+    L.check('Ersetzen: its text in place of the field\'s, line breaks as typed, one input event as a paste, the caret at the start', s1.v === 'Grüße aus Köln\nzweite Zeile' && s1.inputs === 1 && s1.type === 'insertFromPaste' && s1.sel[0] === 0 && s1.sel[1] === 0, JSON.stringify(s1));
+    // the text it replaced comes back with Strg+Z (the browser's own undo is gone with the value)
+    await page.focus('#pg-text');
+    await page.keyboard.press('Control+z');
+    const s1b = await state(page);
+    await page.keyboard.press('Control+Shift+z');
+    const s1c = await state(page);
+    L.check('Strg+Z: the text it replaced is back; Strg+Umschalt+Z: the file\'s again', s1b.v === 'mein Text' && s1b.type === 'historyUndo' && s1c.v === s1.v && s1c.type === 'historyRedo', JSON.stringify([s1b, s1c]));
     await page.click('#pg-editor-btn');
     L.check('text put away: "Textdatei öffnen" goes with it', await page.isHidden('#pg-open-wide'));
     await page.click('#pg-editor-btn');
@@ -477,7 +594,11 @@ async function file(browser, server) {
     await page.evaluate(() => { window.__ed.inputs = 0; });
     await pick(page, '#pg-open', { name: 'bild.txt', mimeType: 'text/plain', buffer: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x00, 0x00, 0x0D, 0x0A]) });
     const s3 = await state(page);
-    L.check('no text in the file: the field stays as it was, the note says why', s3.v === 'bleibt' && s3.inputs === 0 && s3.notes.includes('Diese Datei kann ich nicht als Text lesen'), JSON.stringify(s3));
+    L.check('no text in the file: the field stays as it was, the note says why, nothing asked', s3.v === 'bleibt' && s3.inputs === 0 && s3.notes.includes('Diese Datei kann ich nicht als Text lesen.') && !(await page.evaluate(() => document.getElementById('pg-file-ask')?.open)), JSON.stringify(s3));
+    // a log picked by mistake: over 2 MB is not read (it would be kept as the text)
+    await pick(page, '#pg-open', { name: 'protokoll.txt', mimeType: 'text/plain', buffer: Buffer.alloc(2 * 1024 * 1024 + 1, 0x61) });
+    const s4 = await state(page);
+    L.check('a file over 2 MB: the field stays as it was, the note says why', s4.v === 'bleibt' && s4.inputs === 0 && s4.notes.includes('Diese Datei ist zu groß für das Textfeld (höchstens 2 MB).'), JSON.stringify({ ...s4, v: s4.v.slice(0, 20) }));
     L.check('file, narrow: no page errors', errors.length === 0, errors.join(' | '));
     await ctx.close();
   }

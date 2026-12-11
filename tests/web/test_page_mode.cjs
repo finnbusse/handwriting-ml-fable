@@ -377,6 +377,10 @@ async function robustness(browser, server) {
   const file = longMarkdown(450000, 11);
   await page.evaluate(() => { window.__lt.length = 0; window.__inputs = []; document.getElementById('pg-text').addEventListener('input', (e) => window.__inputs.push(e.inputType)); });
   await page.setInputFiles('#pg-file', { name: 'skript.md', mimeType: 'text/markdown', buffer: Buffer.from(file, 'utf8') });
+  // the field holds a text: asked first
+  const asked4 = await L.until(() => page.evaluate(() => !!document.getElementById('pg-file-ask')?.open), 10000, 50).then(() => true, () => false);
+  L.check('a text file over the text: "Text ersetzen?" first, the text untouched meanwhile', asked4 && (await field()).length === 60000, JSON.stringify(await field()));
+  await page.click('#pg-file-replace');
   await L.until(async () => (await field()).length === file.length, 10000, 50).catch(() => {});
   const f4 = await field();
   const inputs4 = await page.evaluate(() => window.__inputs.slice());

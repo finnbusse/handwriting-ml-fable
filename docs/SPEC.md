@@ -515,7 +515,7 @@ reloaded.
   once per text, caret and field width, and in a text of more than 20 000 characters
   only from the start of its paragraph (the whole lines before it are measured in
   stretches of about 4 000 characters, each once, and kept while the field's width and
-  font stay).
+  font stay and no font has come in since).
 - Long texts (`page-view.js`, `editor-tools.js`, `format-worker.js`): the field has no
   length limit (a paste of 400 000 characters is tested: taken whole, kept in `kv: page`
   and whole again after a reload). Above 20 000 characters the detected format is read
@@ -535,7 +535,10 @@ reloaded.
   text) opens `.txt`, `.md`, `.tex` or any `text/plain` file and puts its text in place
   of the field's, as one input event (`insertFromPaste`), the caret at the start: UTF-8
   (a BOM dropped), UTF-16 with its BOM, otherwise Windows-1252; a file with a NUL byte
-  (not text) or of more than 32 MB is refused with a sentence in the note line.
+  (not text) or of more than 2 MB (a log picked by mistake would be kept and hold every
+  start) is refused with a sentence in the note line. Over a text in the field it asks
+  first ("Text ersetzen?", Behalten focused, Escape keeps), and Strg+Z takes the file's
+  text back (the editor's own undo, below).
 - Mark tools: one slim row of quiet words that scrolls sideways, the end that runs on
   out of sight fading out (wide: under the field;
   narrow: in the status row's place while the text has the focus, so it takes no line
@@ -557,10 +560,16 @@ reloaded.
   Text" has no row. Every change goes in through the browser's own editing
   (`execCommand('insertText')` on the part that changed), so it fires the same input
   event typing does and Strg+Z takes it back; the focus and the on-screen keyboard stay
-  in the text. A change of more than 2 000 characters or 20 lines (a tool over a whole
-  long text) goes in with `setRangeText` and one input event instead (Chromium fires an
-  input event per line of an inserted text, each of them reading the whole field);
-  Strg+Z does not take that one back. The text operations are pure functions (`applyTool`, `listKey`), tested
+  in the text. Only a change whose lines times the field's characters exceed 30 million
+  (a tool over many lines of a long text: Chromium fires an input event per line of an
+  inserted text, each costing about as much as the whole field, so that is about a second
+  on a desktop) goes in with `setRangeText` and one input event instead. That leaves the
+  browser's undo of no use, for this change and all before it (Chromium keeps its steps,
+  where an undo does nothing and a redo puts old text in again), so the editor keeps the
+  last ten such changes itself: Strg+Z takes one back, Strg+Umschalt+Z or Strg+Y puts it
+  in again, while the text is as it left it; the browser's own undo and redo are let
+  through only while the text is as the browser's editing left it, and not back past a
+  script's change. The text operations are pure functions (`applyTool`, `listKey`), tested
   in Node.
 - Keys: on a list or check-list line Tab and Shift+Tab move it one level in or out (two
   spaces, at most two levels in; a line that cannot move leaves Tab its meaning); Enter goes on with the list (the next number or
