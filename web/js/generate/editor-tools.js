@@ -488,12 +488,33 @@ export function listKey(key, text, start, end, format = 'markdown') {
 const STORE_KEY = 'hw.pageEditor';
 const WIDE = '(min-width: 900px)';
 
+// An edit this long, or over more lines than this, goes in at once (commit).
+const BIG_EDIT = 2000, BIG_LINES = 20;
+const manyLines = (s) => { let n = 0; for (let i = s.indexOf('\n'); i >= 0; i = s.indexOf('\n', i + 1)) if (++n > BIG_LINES) return true; return false; };
+// Above this many characters before the caret, showCaret measures the lines before the
+// caret's own in stretches of about STRETCH characters and keeps what it measured.
+const FAR_CARET = 20000, STRETCH = 4000;
+// A text file larger than this is not read (a log or a dump picked by mistake would hold
+// the page for minutes): 32 million characters are weeks of writing.
+const FILE_MAX = 32 * 1024 * 1024;
+
+/** The text of a text file: UTF-8 (a BOM dropped), UTF-16 with its BOM, else the older
+ *  Windows encoding German texts were saved in; null for what is no text (a NUL in it). */
+export function decodeText(buf) {
+  const b = new Uint8Array(buf);
+  if (b[0] === 0xFF && b[1] === 0xFE) return new TextDecoder('utf-16le').decode(b);
+  if (b[0] === 0xFE && b[1] === 0xFF) return new TextDecoder('utf-16be').decode(b);
+  if (b.includes(0)) return null;
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch (_) { return new TextDecoder('windows-1252').decode(b); }
+}
+
 /**
  * Binds the tools (#pg-marks), the list keys, the layout controls (#pg-editor-btn beside
- * the pages, #pg-size-btn under them) and the keyboard's height to the page mode's
- * textarea.  format() -> 'markdown' | 'latex' | 'text' (the text as it will be read).
+ * the pages, #pg-size-btn under them), "Textdatei öffnen" (#pg-open, #pg-open-wide) and the keyboard's
+ * height to the page mode's textarea.  format() -> 'markdown' | 'latex' | 'text' (the
+ * text as it will be read); note(message): a sentence for the note line.
  */
-export function createEditor({ text, root, format }) {
+export function createEditor({ text, root, format, note = () => {} }) {
   const $ = (id) => document.getElementById(id);
   const marks = $('pg-marks'), hideBtn = $('pg-editor-btn'), sizeBtn = $('pg-size-btn');
   const wide = window.matchMedia(WIDE);
@@ -517,7 +538,10 @@ export function createEditor({ text, root, format }) {
   }
 
   /** A new value put in through the browser's editing (undo, input event), only the part
-   *  that changed, then the selection set. */
+   *  that changed, then the selection set.  A long or many-line part goes in at once with
+   *  one input event: Chromium puts a text of many lines in line by line, an input event
+   *  each (a mark over 100 000 characters: 1 800 events and 3 s, over 400 000 half a
+   *  minute); the browser's undo does not reach that one edit. */
   function commit(r) {
     const old = text.value;
     if (r.text !== old) {
@@ -528,9 +552,11 @@ export function createEditor({ text, root, format }) {
       while (q < n - p && old[old.length - 1 - q] === r.text[r.text.length - 1 - q]) q++;
       const middle = r.text.slice(p, r.text.length - q);
       if (document.activeElement !== text) text.focus({ preventScroll: true });
-      text.setSelectionRange(p, old.length - q);
       let done = false;
-      try { done = document.execCommand(middle ? 'insertText' : 'delete', false, middle); } catch (_) { done = false; }
+      if (middle.length <= BIG_EDIT && !manyLines(middle)) {
+        text.setSelectionRange(p, old.length - q);
+        try { done = document.execCommand(middle ? 'insertText' : 'delete', false, middle); } catch (_) { done = false; }
+      }
       if (!done || text.value !== r.text) {
         // no editing command here: set the value (the browser's undo does not reach this)
         text.setRangeText(middle, p, old.length - q, 'end');
@@ -587,35 +613,99 @@ export function createEditor({ text, root, format }) {
   });
   sizeBtn.addEventListener('click', () => set({ big: !state.big }));
 
+  // "Textdatei öffnen": a text too long for the clipboard (Android hands on about 1 MB)
+  // comes in from a file.  It takes the place of the text with one input event, as a paste
+  // does, the caret at its start.
+  // (two buttons: under the text in the Formatierung row, above it beside the pages)
+  const file = $('pg-file');
+  if (file) {
+    for (const b of [$('pg-open'), $('pg-open-wide')]) if (b) b.addEventListener('click', () => file.click());
+    file.addEventListener('change', async () => {
+      const f = file.files && file.files[0];
+      file.value = '';                          // the same file can be picked again
+      if (!f) return;
+      if (f.size > FILE_MAX) { note('Diese Datei ist zu groß für das Textfeld'); return; }
+      let s = null;
+      try { s = decodeText(await f.arrayBuffer()); } catch (_) { s = null; }
+      if (s === null) { note('Diese Datei kann ich nicht als Text lesen'); return; }
+      text.value = s;
+      text.setSelectionRange(0, 0);
+      text.scrollTop = 0;
+      text.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+    });
+  }
+
   // The on-screen keyboard shortens the visual viewport, not the layout: the page mode
   // ends where the keyboard begins (--pg-kb), the large field is half of what is left
   // (--pg-vh), and the caret is scrolled back into view.
   const vv = window.visualViewport;
-  let caretFrame = 0, lastKb = -1;
+  let caretFrame = 0, lastVh = -1;
   function keyboard() {
     // a pinch zoom shortens the visual viewport too, and is no keyboard
     if (!vv || vv.scale > 1.01) return;
-    const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)), vh = Math.round(vv.height);
     root.style.setProperty('--pg-kb', `${kb}px`);
-    root.style.setProperty('--pg-vh', `${Math.round(vv.height)}px`);
+    root.style.setProperty('--pg-vh', `${vh}px`);
     if (kb > 0) root.dataset.kb = ''; else delete root.dataset.kb;
-    const moved = kb !== lastKb;
-    lastKb = kb;
+    // the caret is looked for when what is visible gets shorter or taller (the keyboard
+    // opens or closes), not when the view is only moved (iOS pans it under the keyboard)
+    const moved = vh !== lastVh;
+    lastVh = vh;
     if (!moved || document.activeElement !== text) return;
     cancelAnimationFrame(caretFrame);
     caretFrame = requestAnimationFrame(showCaret);
   }
+  /** The heights (px) of texts wrapped as in the field: hidden copies of it, laid out at once. */
+  function heights(parts, style) {
+    const box = document.createElement('div');
+    for (const s of parts) {
+      const probe = document.createElement('textarea');
+      probe.style.cssText = style;
+      probe.value = s;
+      box.append(probe);
+    }
+    document.body.append(box);
+    const out = Array.from(box.children, (probe) => probe.scrollHeight);
+    box.remove();
+    return out;
+  }
+  // A long text: the lines before the caret's own in stretches of about STRETCH characters,
+  // cut from the start, so that an edit leaves the stretches before it as they were; each
+  // keeps its number of lines on the screen, and only a stretch not seen before is laid out.
+  let stretches = new Map(), stretchStyle = '';
+  function farY(value, end, style, lh) {
+    const from = value.lastIndexOf('\n', end - 1) + 1;
+    if (style !== stretchStyle) { stretches = new Map(); stretchStyle = style; }
+    const parts = [];
+    for (let a = 0; a < from;) {
+      const b = value.indexOf('\n', Math.min(a + STRETCH, from - 1));      // at the latest the line break before the caret's line
+      parts.push(value.slice(a, b));
+      a = b + 1;
+    }
+    const known = stretches, miss = [...new Set(parts.filter((s) => s && !known.has(s)))];
+    heights(miss, style).forEach((h, i) => known.set(miss[i], Math.max(1, Math.round(h / lh))));
+    stretches = new Map();
+    let rows = 0;
+    for (const s of parts) {
+      const n = s ? known.get(s) : 1;           // an empty line is one line
+      stretches.set(s, n);
+      rows += n;
+    }
+    return rows * lh + Math.max(heights([value.slice(from, end)], style)[0], lh);
+  }
+  // the caret's y as last measured: the same text, caret and field again cost nothing
+  let caret = null;
   /** Scrolls the field so that the caret's line is in view (a textarea does not do this
    *  when it gets shorter): the text up to the caret, wrapped in a hidden copy of the
    *  field, ends at the caret's line. */
   function showCaret() {
     const cs = getComputedStyle(text), lh = parseFloat(cs.lineHeight) || 25;
-    const probe = document.createElement('textarea');
-    probe.style.cssText = `position:absolute;visibility:hidden;left:-9999px;top:0;height:0;box-sizing:border-box;border:0;overflow:hidden;white-space:pre-wrap;width:${text.clientWidth}px;padding:0 ${cs.paddingRight} 0 ${cs.paddingLeft};font:${cs.font};line-height:${lh}px`;
-    probe.value = text.value.slice(0, text.selectionEnd);
-    document.body.append(probe);
-    const y = Math.max(probe.scrollHeight, lh);
-    probe.remove();
+    const value = text.value, end = text.selectionEnd;
+    const style = `position:absolute;visibility:hidden;left:-9999px;top:0;height:0;box-sizing:border-box;border:0;overflow:hidden;white-space:pre-wrap;width:${text.clientWidth}px;padding:0 ${cs.paddingRight} 0 ${cs.paddingLeft};font:${cs.font};line-height:${lh}px`;
+    if (!caret || caret.end !== end || caret.style !== style || caret.value !== value) {
+      caret = { value, end, style, y: end > FAR_CARET ? farY(value, end, style, lh) : Math.max(heights([value.slice(0, end)], style)[0], lh) };
+    }
+    const y = caret.y;
     const top = text.scrollTop, h = text.clientHeight - 2 * (parseFloat(cs.paddingTop) || 0);
     if (y > top + h) text.scrollTop = y - h;
     else if (y - lh < top) text.scrollTop = Math.max(0, y - lh);

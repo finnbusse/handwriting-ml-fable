@@ -267,14 +267,31 @@ async function workersAgree(browser, server) {
   L.check('one engine and several write the same pages for the same seed', out[0].workers === 1 && out[1].workers === 3 && out[0].words === out[1].words, JSON.stringify(out.map((o) => [o.workers, Math.round(o.ms)])));
 }
 
-/** A worker that dies, a rewrite lost to "Anhalten", a paste cut at maxlength, Stil over a mark. */
+/** A long Markdown text of n characters (seeded): headings, paragraphs, lists, bold words. */
+function longMarkdown(n, seed = 7) {
+  const words = 'Zelle Energie Licht Wasser Brücke Garten Prüfung Sauerstoff Kloster Abend Winter Straße und die der mit für ist auf dem'.split(' ');
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const some = (k) => Array.from({ length: k }, () => words[Math.floor(rnd() * words.length)]).join(' ');
+  const out = [];
+  for (let i = 0, len = 0; len < n; i++) {
+    const b = i % 9 === 0 ? `## ${some(3)}` : i % 5 === 0 ? `- ${some(6)}\n- **${some(2)}** ${some(5)}` : `${some(20 + Math.floor(rnd() * 40))}.`;
+    out.push(b);
+    len += b.length + 2;
+  }
+  return out.join('\n\n').slice(0, n);
+}
+
+/** A worker that dies, a rewrite lost to "Anhalten", Stil over a mark, a paste of 400 000
+ *  characters (no length limit), a text file put in, a keyboard's text of many lines. */
 async function robustness(browser, server) {
   const hf = await modelRepo();
   // 4 cores: 3 engines; the third worker created dies on its first piece (as on a crash or out of memory)
-  const init = `Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4 }); window.__workers = 0; const W0 = window.Worker;
-    window.Worker = class extends W0 { constructor(...a) { super(...a); this.n = ++window.__workers; }
+  // (the workers' scripts and the page's long tasks are noted)
+  const init = `Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4 }); window.__workers = 0; window.__workerUrls = []; const W0 = window.Worker;
+    window.__lt = []; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push(Math.round(e.duration)); }).observe({ type: 'longtask', buffered: true }); } catch (_) {}
+    window.Worker = class extends W0 { constructor(...a) { super(...a); this.n = ++window.__workers; window.__workerUrls.push(String(a[0])); }
       postMessage(m, ...r) { if (this.n === 3 && m && m.type === 'write') { if (!this.dead) { this.dead = true; setTimeout(() => this.onerror && this.onerror({ message: 'simulated crash' }), 50); } return; } return super.postMessage(m, ...r); } };`;
-  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init });
+  const { page, ctx, cdp, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init });
   await ready(page);
   await page.click('.gen-modes [data-mode="seite"]');
   await page.fill('#pg-text', LETTER);
@@ -305,10 +322,89 @@ async function robustness(browser, server) {
   L.check('Stil opens: the mark and "Neu schreiben" go', marked && (await dbg(page)).pick === null && await page.isHidden('#pg-pick'));
   await page.click('#gen-style-btn');
 
-  // a paste longer than the field takes: cut, and said so
+  // a paste of 400 000 characters (ten times what the field once took): taken whole, nothing
+  // said of a cut, kept whole, and whole again after a reload.  Its format is read in a
+  // worker: no task of the page holds it long (the paste itself: about 0.1 s here).
+  const long = longMarkdown(400000);
+  const field = () => page.evaluate(() => { const t = document.getElementById('pg-text'); return { length: t.value.length, spell: t.spellcheck, note: document.getElementById('pg-note').hidden ? '' : document.getElementById('pg-note').textContent }; });
+  const sameText = (want) => page.evaluate((w) => document.getElementById('pg-text').value === w, want);
+  const longest = () => page.evaluate(() => Math.max(0, ...window.__lt));
+  await page.fill('#pg-text', '');
+  await page.evaluate(() => { window.__inputs = []; document.getElementById('pg-text').addEventListener('input', (e) => window.__inputs.push(e.inputType)); });
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
+  const copied = await page.evaluate((v) => navigator.clipboard.writeText(v).then(() => true, () => false), long);
   await page.click('#pg-text');
-  await page.evaluate(() => { const e = document.getElementById('pg-text'); e.value = 'x'.repeat(e.maxLength); e.dispatchEvent(new Event('input')); });
-  L.check('text at the length limit: a note says it was cut', /auf 40\.000 Zeichen gekürzt/.test(await page.textContent('#pg-note')), await page.textContent('#pg-note'));
+  await page.evaluate(() => { window.__lt.length = 0; window.__inputs.length = 0; });
+  if (copied) await page.keyboard.press('ControlOrMeta+V');
+  if (!copied || !(await page.evaluate(() => window.__inputs.length))) {
+    // no clipboard here: put in as a paste puts it in, one input event
+    await page.evaluate((v) => { const t = document.getElementById('pg-text'); t.setRangeText(v, 0, t.value.length, 'end'); t.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' })); }, long);
+  }
+  await page.waitForTimeout(300);
+  const f1 = await field();
+  const inputs = await page.evaluate(() => window.__inputs.slice());
+  L.check(`a paste of 400 000 characters${copied ? '' : ' (no clipboard: put in)'}: whole, one input event, nothing said of a cut, no spell checking`,
+    f1.length === long.length && (await sameText(long)) && inputs.length === 1 && inputs[0] === 'insertFromPaste' && !/gekürzt/.test(f1.note) && f1.note === '' && f1.spell === false,
+    JSON.stringify([f1, long.length, inputs.slice(0, 5), inputs.length]));
+  const shown = await L.until(async () => (await page.textContent('#pg-detected')) === 'Markdown', 20000, 100).then(() => true, () => false);
+  const read = await page.evaluate(() => window.__workerUrls.filter((u) => /format-worker\.js$/.test(u)).length);
+  const lt1 = await longest();
+  L.check('the long text: its format named (Markdown), read in the format worker, no long task held the page', shown && read === 1 && lt1 < 3000,
+    JSON.stringify([await page.textContent('#pg-detected'), read, lt1, await page.evaluate(() => window.__lt.slice(0, 12))]));
+  const kept = await L.until(async () => (await page.evaluate(async () => ((await window.__hw.store.kvGet('page', null)) || {}).text || '')).length === long.length, 10000, 100).then(() => true, () => false);
+  L.check('the long text is kept whole', kept && await page.evaluate(async (w) => (await window.__hw.store.kvGet('page', null)).text === w, long));
+
+  // a reload: the text comes back whole, its format read in the worker again
+  await page.reload();
+  await ready(page);
+  if (await page.isHidden('#pg-text')) await page.click('.gen-modes [data-mode="seite"]');
+  await page.waitForTimeout(300);
+  const f2 = await field();
+  const back = await L.until(async () => (await page.textContent('#pg-detected')) === 'Markdown', 20000, 100).then(() => true, () => false);
+  const lt2 = await longest();
+  L.check('after a reload: the long text whole, no spell checking, its format named, no long task held the start', f2.length === long.length && (await sameText(long)) && f2.spell === false && back && lt2 < 3000,
+    JSON.stringify([f2, back, await page.textContent('#pg-detected'), lt2, await page.evaluate(() => window.__lt.slice(0, 12))]));
+
+  // cut below 100 000 characters: spell checking on again
+  await page.focus('#pg-text');
+  await page.evaluate(() => { const t = document.getElementById('pg-text'); t.setSelectionRange(60000, t.value.length); });
+  await page.keyboard.press('Backspace');
+  await page.waitForTimeout(150);
+  const f3 = await field();
+  L.check('the text cut to 60 000 characters: spell checking again', f3.length === 60000 && f3.spell === true && (await sameText(long.slice(0, 60000))), JSON.stringify(f3));
+
+  // "Textdatei öffnen": a file of 450 000 characters (UTF-8) takes the text's place, one input event
+  const file = longMarkdown(450000, 11);
+  await page.evaluate(() => { window.__lt.length = 0; window.__inputs = []; document.getElementById('pg-text').addEventListener('input', (e) => window.__inputs.push(e.inputType)); });
+  await page.setInputFiles('#pg-file', { name: 'skript.md', mimeType: 'text/markdown', buffer: Buffer.from(file, 'utf8') });
+  await L.until(async () => (await field()).length === file.length, 10000, 50).catch(() => {});
+  const f4 = await field();
+  const inputs4 = await page.evaluate(() => window.__inputs.slice());
+  L.check('a text file of 450 000 characters: in whole, in place of the text, one input event', f4.length === file.length && (await sameText(file)) && inputs4.length === 1 && inputs4[0] === 'insertFromPaste' && f4.spell === false && f4.note === '',
+    JSON.stringify([f4, file.length, inputs4.length]));
+  const kept4 = await L.until(async () => (await page.evaluate(async () => ((await window.__hw.store.kvGet('page', null)) || {}).text || '')).length === file.length, 10000, 100).then(() => true, () => false);
+  L.check('the file\'s text is kept, and no long task held the page', kept4 && (await longest()) < 3000, JSON.stringify(await page.evaluate(() => window.__lt.slice(0, 12))));
+
+  // a keyboard's text of many lines (Chromium: an input event per line, all in one task): the
+  // field is sized (on a phone: it reads the whole text) at the first and once after the last
+  if (cdp) {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.fill('#pg-text', '');
+    await page.focus('#pg-text');
+    await page.evaluate(() => {
+      window.__lt.length = 0; window.__inputs = []; window.__sized = 0;
+      const t = document.getElementById('pg-text'), get = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight').get;
+      t.addEventListener('input', (e) => window.__inputs.push(e.inputType));
+      Object.defineProperty(t, 'scrollHeight', { configurable: true, get() { window.__sized++; return get.call(this); } });
+    });
+    const lines = Array.from({ length: 500 }, (_, i) => `Zeile ${i + 1} mit ein paar Wörtern`).join('\n');
+    await cdp.send('Input.insertText', { text: lines });
+    await page.waitForTimeout(300);
+    const f5 = await field();
+    const [n5, sized] = await page.evaluate(() => [window.__inputs.length, window.__sized]);
+    L.check('a keyboard\'s text of 500 lines: whole, the field sized once after it, not at each line', f5.length === lines.length && (await sameText(lines)) && n5 >= 1 && sized >= 1 && sized <= 4 && (await longest()) < 3000,
+      JSON.stringify([f5.length, lines.length, n5, sized, await longest()]));
+  }
   L.check('robustness: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
   await ctx.close();
 }

@@ -736,6 +736,8 @@ body[data-route="schreiben"] { height: 100dvh; overflow: hidden; }
 .pg-marks [data-tool="bold"] { font-weight: 700; }
 .pg-marks [data-tool="underline"] { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
 .pg-fmt-row .pg-editor-btn, .pg-fmt-row .pg-size-btn { display: none; padding: 0; justify-content: center; }
+.pg-open-btn { padding: 0; justify-content: center; }
+.pg-composer > .pg-open-wide { display: none; }
 .pg-fmt-row .pg-size-btn { margin-left: -6px; }
 /* a switch for the layout, not a panel: no "open" shade */
 .pg-fmt-row .pg-editor-btn[aria-expanded]:not(:hover)::before { background: none; }
@@ -798,6 +800,11 @@ body[data-route="schreiben"] { height: 100dvh; overflow: hidden; }
   .gen[data-mode="seite"] #pg-restart { grid-row: 6; grid-column: ed; justify-self: end; align-self: center; margin: 6px 152px 0 0; }
   .gen[data-mode="seite"]:has(#pg-restart:not([hidden])) .pg-fmt-row { margin-right: 280px; }
   .gen[data-mode="seite"] .pg-fmt-row .pg-editor-btn { display: inline-flex; }
+  /* "Textdatei öffnen": the Formatierung row has no room for it here; it stands above the
+     text's right edge, in the row of Zettel / Seite (put away with it while typing) */
+  .gen[data-mode="seite"] .pg-fmt-row .pg-open-btn { display: none; }
+  .gen[data-mode="seite"] .pg-composer > .pg-open-wide { display: inline-flex; grid-column: ed; grid-row: 1; justify-self: end; align-self: center; margin: -4px 0; }
+  .gen[data-mode="seite"][data-kb] .pg-composer > .pg-open-wide { display: none; }
   /* the detected format sits after the button; where the half is too narrow it wraps out of sight */
   .gen[data-mode="seite"] .pg-detected { margin-left: 0; padding: 0 4px; line-height: 48px; }
 
@@ -819,7 +826,7 @@ body[data-route="schreiben"] { height: 100dvh; overflow: hidden; }
   /* the text put away: the pages over the full width, centred in the window; the bar keeps
      its halves, Schreiben stays in it */
   .gen[data-mode="seite"][data-editor="hidden"] { grid-template-columns: [ed] auto [doc] minmax(0, 1fr); }
-  .gen[data-mode="seite"][data-editor="hidden"] :is(#pg-text, .pg-marks, #pg-note, #pg-chars, #pg-format, #pg-detected, #pg-format-panel) { display: none; }
+  .gen[data-mode="seite"][data-editor="hidden"] :is(#pg-text, .pg-marks, #pg-note, #pg-chars, #pg-format, #pg-open, #pg-open-wide, #pg-detected, #pg-format-panel) { display: none; }
   .gen[data-mode="seite"][data-editor="hidden"] > .pg-stage { grid-column: 1 / -1; }
   .gen[data-mode="seite"][data-editor="hidden"] #gen-style { grid-column: 1 / -1; width: min(100%, var(--gen-column)); margin-inline: auto; }
 }

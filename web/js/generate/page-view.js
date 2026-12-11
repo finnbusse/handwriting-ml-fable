@@ -1278,30 +1278,92 @@ export function createPageView(deps) {
     schedule();
   }
 
+  // The field has no length limit.  A text longer than this is long: it is not laid out
+  // whole to size the field, and its format is read beside the page (detect).
+  const LONG_TEXT = 20000;
+  // Spell checking reads a very long text again and again: off above this, on again below.
+  const SPELL_MAX = 100000;
+  const spell = () => { const on = el.text.value.length <= SPELL_MAX; if (el.text.spellcheck !== on) el.text.spellcheck = on; };
+  // Beside the pages the field fills its column whatever height it is given (styles.css:
+  // height auto !important), so there is nothing to measure.  A long text stands at the
+  // field's highest anyway (its max-height, or the large field's own height), and is not
+  // laid out whole only to learn that.
+  const wideField = matchMedia('(min-width: 900px)');
   function autosize() {
-    if (!P.visible || !P.active) return;
+    if (!P.visible || !P.active || wideField.matches) return;
+    if (el.text.value.length > LONG_TEXT) { el.text.style.height = '10000px'; return; }
     el.text.style.height = 'auto';
     el.text.style.height = `${el.text.scrollHeight + 2}px`;
   }
 
   // Beside the counter: the format the text will be read as ("Markdown", "LaTeX"; nothing
-  // for a plain text or the choice 'text'), read again a moment after typing stops.
-  let detectTimer = null;
+  // for a plain text or the choice 'text'), read again a moment after typing stops.  The
+  // answer is kept with the text and the settings it was read for: the same again costs
+  // nothing.  A long text is read beside the page (format-worker.js, the same reading as
+  // source()), so that no pause in typing holds the page (400 000 characters: half a second
+  // on a slow phone); an answer that comes after the text or the settings changed is kept
+  // but not shown.  Without the worker it is read here, once the page is idle.
+  let detectTimer = null, detected = null, reader = null;
+  const detectShow = (f) => { el.detected.textContent = FORMAT_NAMES[f] || ''; };
+  const detectNow = (q) => el.text.value === q.text && P.settings.format === q.format && P.settings.unwrap === q.unwrap;
   function detect() {
     clearTimeout(detectTimer);
     if (!el.detected) return;
-    const text = String(el.text.value || '');
-    const f = text.trim() ? source(text).format : 'text';
-    el.detected.textContent = FORMAT_NAMES[f] || '';
+    const q = { text: String(el.text.value || ''), format: P.settings.format, unwrap: P.settings.unwrap };
+    if (detected && detected.text === q.text && detected.format === q.format && detected.unwrap === q.unwrap) { detectShow(detected.f); return; }
+    if (q.text.length > LONG_TEXT) { readFar(q); return; }
+    const f = q.text.trim() ? source(q.text).format : 'text';
+    detected = { ...q, f };
+    detectShow(f);
   }
-  // a long text waits longer: one parse of 40 000 characters takes 42 ms (Node)
+  function readAnswer(q, f) {
+    detected = { ...q, f };
+    if (detectNow(q)) detectShow(f);
+  }
+  const whenIdle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 2000 }) : setTimeout(fn, 50));
+  function readHere(q) { whenIdle(() => { if (detectNow(q)) readAnswer(q, q.text.trim() ? source(q.text).format : 'text'); }); }
+  // one question at a time in the worker; of those asked meanwhile only the newest waits
+  function readFar(q) {
+    if (reader === null) {
+      try {
+        const worker = new Worker(new URL('./format-worker.js', import.meta.url), { type: 'module' });
+        const r = reader = { worker, busy: null, next: null };
+        const fail = (e) => {
+          if (e && e.preventDefault) e.preventDefault();
+          worker.onmessage = worker.onerror = worker.onmessageerror = null;
+          worker.terminate();
+          reader = false;
+          for (const x of [r.busy, r.next]) if (x) readHere(x);
+        };
+        worker.onmessage = (e) => {
+          const x = r.busy, f = e.data && e.data.format;
+          r.busy = null;
+          if (x) { if (typeof f === 'string') readAnswer(x, f); else readHere(x); }
+          readNext();
+        };
+        worker.onerror = fail;
+        worker.onmessageerror = fail;
+      } catch (_) { reader = false; }
+    }
+    if (!reader) { readHere(q); return; }
+    reader.next = q;
+    readNext();
+  }
+  function readNext() {
+    if (!reader || reader.busy || !reader.next) return;
+    reader.busy = reader.next; reader.next = null;
+    reader.worker.postMessage(reader.busy);
+  }
+  // a longer text waits longer: one reading of 40 000 characters takes about 10 ms (Node),
+  // of 400 000 about 100 ms, there in the worker
   const detectSoon = () => { clearTimeout(detectTimer); detectTimer = setTimeout(detect, el.text.value.length > 5000 ? 1000 : 250); };
 
   async function init() {
     try {
       const v = await store.kvGet('page', null);
       if (v && typeof v === 'object') {
-        if (typeof v.text === 'string') el.text.value = v.text;
+        // (spell checking set first: a long text is not read by it at all)
+        if (typeof v.text === 'string') { el.text.spellcheck = v.text.length <= SPELL_MAX; el.text.value = v.text; }
         if (DOC_PAPERS.includes(v.paper)) P.settings.paper = v.paper;
         if (DOC_SIZES.includes(v.size)) P.settings.size = v.size;
         P.settings.textLayer = v.textLayer !== false;
@@ -1310,12 +1372,15 @@ export function createPageView(deps) {
         if (typeof v.animate === 'boolean') P.settings.animate = v.animate;
       }
     } catch (_) { /* defaults */ }
-    const editor = createEditor({ text: el.text, root: $('gen'), format: () => (P.settings.format === 'auto' ? detectFormat(el.text.value) : P.settings.format) });
+    // the editor asks at every Enter, Tab and tool: the same text is looked at once
+    let seen = null;
+    const textFormat = () => { const t = el.text.value; if (!seen || seen.t !== t) seen = { t, f: detectFormat(t) }; return seen.f; };
+    const editor = createEditor({ text: el.text, root: $('gen'), format: () => (P.settings.format === 'auto' ? textFormat() : P.settings.format), note });
     const help = createFormatHelp({
       text: el.text,
       getFormat: () => P.settings.format,
       setFormat: (f) => { if (FORMATS.includes(f)) { P.settings.format = f; save(); detect(); editor.refresh(); sync(); } },
-      onText: () => { autosize(); save(); detect(); sync(); },
+      onText: () => { spell(); autosize(); save(); detect(); sync(); },
     });
     help.refresh();
     detect();
@@ -1336,8 +1401,19 @@ export function createPageView(deps) {
     // "Anhalten" takes the place of "Fortsetzen": the second click of a double tap is not a pause
     el.cancel.addEventListener('click', (e) => { if (e.detail < 2) cancel(); });
     el.text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); write(); } });
-    // maxlength cuts a long paste without a word: say so
-    el.text.addEventListener('input', () => { note(el.text.maxLength > 0 && el.text.value.length >= el.text.maxLength ? `Der Text ist auf ${el.text.maxLength.toLocaleString('de-DE')} Zeichen gekürzt.` : ''); autosize(); save(); detectSoon(); sync(); });
+    // Typing clears the message.  One edit of many lines can fire an input event per line,
+    // all in one task (Chromium does, for a multi-line text a keyboard puts in: 1 800 events
+    // for 100 000 characters): the field is sized and the buttons set at the first and once
+    // more after the last, not at each (each of them reads the whole text).
+    let inputLater = 0, inputMore = false;
+    const afterInput = () => { spell(); autosize(); detectSoon(); sync(); };
+    el.text.addEventListener('input', () => {
+      note('');
+      save();
+      if (inputLater) { inputMore = true; return; }
+      afterInput();
+      inputLater = setTimeout(() => { inputLater = 0; if (inputMore) { inputMore = false; afterInput(); } });
+    });
     el.pdf.addEventListener('click', downloadPdf);
     el.share.addEventListener('click', sharePdf);
     el.redo.addEventListener('click', rewrite);

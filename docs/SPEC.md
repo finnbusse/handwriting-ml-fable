@@ -476,8 +476,8 @@ geometry is in millimetres, y down, from the top left corner.
 
 A switch above the sheet chooses **Zettel** (the quick sheet above, unchanged)
 or **Seite**. Seite shows A4 pages fitted to the column, one under the other and
-scrollable, and its own multi-line text field (typing and pasting, up to 40 000
-characters). Stil is shared; in Seite it shows **Schrift** (Klein / Mittel /
+scrollable, and its own multi-line text field (typed, pasted or opened from a text
+file; no length limit, see "Long texts" below). Stil is shared; in Seite it shows **Schrift** (Klein / Mittel /
 Groß) instead of Größe, Papier is the page's own, Zeilenabstand is hidden;
 Lesbarkeit is read when writing starts. "Erweitert" adds a switch for the PDF's
 text layer. Mode, text, paper, letter size and the text-layer switch are stored
@@ -510,7 +510,32 @@ reloaded.
   the keyboard is open.  A pinch zoom (`visualViewport.scale` above 1) is not taken for
   a keyboard.
   Schreiben stays on screen in both layouts (tested with a visual viewport of 420 px at
-  1280 × 800 and 360 × 740, 960 px at 800 × 1280).
+  1280 × 800 and 360 × 740, 960 px at 800 × 1280).  Only a change of the visible height
+  counts (a pan of the visual viewport scrolls nothing); the caret's line is measured
+  once per text, caret and field width, and in a text of more than 20 000 characters
+  only from the start of its paragraph (the whole lines before it are measured in
+  stretches of about 4 000 characters, each once, and kept while the field's width and
+  font stay).
+- Long texts (`page-view.js`, `editor-tools.js`, `format-worker.js`): the field has no
+  length limit (a paste of 400 000 characters is tested: taken whole, kept in `kv: page`
+  and whole again after a reload). Above 20 000 characters the detected format is read
+  in a module worker (`format-worker.js`, the same reading as `source()`, the two held
+  together by `tests/engine/format-worker.test.mjs`; without a worker on the page once
+  it is idle), one question at a time, of those asked meanwhile only the newest, and an
+  answer for a text or settings that changed since is not shown; every answer is kept
+  with its text and settings, so the same again is not read again; a stored long text
+  is not read on the page at start. Shorter texts are read on the page as before. The
+  field is not laid out whole to size it once it holds more than 20 000 characters (it
+  stands at its highest), nor in the wide layout (it fills its column there). Spell
+  checking is off above 100 000 characters and on again below. One edit can fire many
+  input events in one task (Chromium: one per line of a keyboard's multi-line text);
+  the field is sized and the buttons set at the first and once after the last.
+  "Textdatei öffnen" (a file icon; wide: at the right end of the Zettel/Seite row over
+  the text, gone while the keyboard is open; narrow: after Formatierung; hidden with the
+  text) opens `.txt`, `.md`, `.tex` or any `text/plain` file and puts its text in place
+  of the field's, as one input event (`insertFromPaste`), the caret at the start: UTF-8
+  (a BOM dropped), UTF-16 with its BOM, otherwise Windows-1252; a file with a NUL byte
+  (not text) or of more than 32 MB is refused with a sentence in the note line.
 - Mark tools: one slim row of quiet words that scrolls sideways, the end that runs on
   out of sight fading out (wide: under the field;
   narrow: in the status row's place while the text has the focus, so it takes no line
@@ -532,7 +557,10 @@ reloaded.
   Text" has no row. Every change goes in through the browser's own editing
   (`execCommand('insertText')` on the part that changed), so it fires the same input
   event typing does and Strg+Z takes it back; the focus and the on-screen keyboard stay
-  in the text. The text operations are pure functions (`applyTool`, `listKey`), tested
+  in the text. A change of more than 2 000 characters or 20 lines (a tool over a whole
+  long text) goes in with `setRangeText` and one input event instead (Chromium fires an
+  input event per line of an inserted text, each of them reading the whole field);
+  Strg+Z does not take that one back. The text operations are pure functions (`applyTool`, `listKey`), tested
   in Node.
 - Keys: on a list or check-list line Tab and Shift+Tab move it one level in or out (two
   spaces, at most two levels in; a line that cannot move leaves Tab its meaning); Enter goes on with the list (the next number or
@@ -684,8 +712,7 @@ reloaded.
   fewest other words (opening Stil drops the mark); only that piece is written again with the next
   version of its seed, the typical size is kept, so nothing before it moves. A
   tap on empty paper or Escape drops the mark. A rewrite lost to "Anhalten"
-  is named in the note. A paste cut at the field's 40 000 characters is named
-  too.
+  is named in the note.
 - Paper and letter size lay the written pieces out again; pen, width, ink and
   colours redraw; a new text or Lesbarkeit needs "Schreiben". A newer model
   waits until nothing is being written.
@@ -1015,9 +1042,8 @@ seeds, positions and PDF bytes as its text (tested).
   `\today` are the day "Schreiben" was pressed. The detected format ("Markdown",
   "LaTeX") stands beside the field. What the marks could not do (`notes`, each shown as a sentence without the format's
   name; a Markdown table row is written as a line of its cells) follows the
-  note line's message. The length limit stays 40 000 typed characters, marks included
-  (they rarely add a tenth); the characters the model cannot write are looked for in
-  the words only, not in the marks. The PDF is written from the same document; its title (and the
+  note line's message. The text has no length limit, marks included; the characters
+  the model cannot write are looked for in the words only, not in the marks. The PDF is written from the same document; its title (and the
   share title) is the first heading (in a header line its title, not the date), the file
   name stays `handschrift-YYYY-MM-DD.pdf`. The
   screen draws what the PDF holds: bands under the ink (multiply / screen at the
