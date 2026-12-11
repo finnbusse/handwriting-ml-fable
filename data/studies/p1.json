@@ -1,0 +1,242 @@
+{
+ "study": "p1",
+ "panel": "data/panels/brush12.json",
+ "cells": [
+  {
+   "writer": "b102",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "385"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-pre-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "962"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-pre-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "385"
+   ],
+   "rank": 16,
+   "lr": 0.0005,
+   "name": "b102-pre-lora16-lr0.0005-n20-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "962"
+   ],
+   "rank": 16,
+   "lr": 0.0005,
+   "name": "b102-pre-lora16-lr0.0005-n50-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "385"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-pre-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "962"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-pre-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "385"
+   ],
+   "rank": 16,
+   "lr": 0.0005,
+   "name": "b64-pre-lora16-lr0.0005-n20-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "962"
+   ],
+   "rank": 16,
+   "lr": 0.0005,
+   "name": "b64-pre-lora16-lr0.0005-n50-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "385"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b58-pre-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "962"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b58-pre-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "385"
+   ],
+   "rank": 16,
+   "lr": 0.0005,
+   "name": "b58-pre-lora16-lr0.0005-n20-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "8",
+    "--epoch-items",
+    "962"
+   ],
+   "rank": 16,
+   "lr": 0.0005,
+   "name": "b58-pre-lora16-lr0.0005-n50-s0"
+  }
+ ],
+ "shards": [
+  [
+   "b102-pre-lora16-lr0.0005-n50-s0",
+   "b58-pre-lora16-lr0.002-n50-s0",
+   "b102-pre-lora16-lr0.0005-n20-s0",
+   "b58-pre-lora16-lr0.002-n20-s0"
+  ],
+  [
+   "b102-pre-lora16-lr0.002-n50-s0",
+   "b64-pre-lora16-lr0.0005-n50-s0",
+   "b102-pre-lora16-lr0.002-n20-s0",
+   "b64-pre-lora16-lr0.0005-n20-s0"
+  ],
+  [
+   "b58-pre-lora16-lr0.0005-n50-s0",
+   "b64-pre-lora16-lr0.002-n50-s0",
+   "b58-pre-lora16-lr0.0005-n20-s0",
+   "b64-pre-lora16-lr0.002-n20-s0"
+  ]
+ ],
+ "shard_minutes": [
+  110.4,
+  110.4,
+  110.4
+ ],
+ "cost_model": {
+  "epoch_960_min": 4.4,
+  "eval_seed_min": 1.2,
+  "cell_fixed_min": 0.5,
+  "eval_seeds": 2,
+  "note": "2 threads of the development machine (docs/SPEC.md 3.4); a runner was not measured"
+ }
+}
