@@ -423,6 +423,7 @@ export function createPageView(deps) {
     if (!engaged(pen)) return;
     pen.frontier = null; pen.redo.clear(); pen.cur = null;
     P.done.clear();
+    if (P.phase !== 'writing') unfollow();      // nothing is written live any more: no arrow
     sync();
     schedule();
   }
@@ -670,7 +671,10 @@ export function createPageView(deps) {
   const live = () => {
     const q = P.watching && !P.follow && !paused() && P.visible ? spotPx(P.spot) : null;
     const show = !!q && !inView(q) && !gest;
-    if (show) el.live.dataset.dir = q.y < el.stage.scrollTop ? 'up' : 'down';
+    if (show) {
+      const st = el.stage;
+      el.live.dataset.dir = q.y < st.scrollTop ? 'up' : q.y > st.scrollTop + st.clientHeight ? 'down' : q.x1 < st.scrollLeft ? 'left' : 'right';
+    }
     if (el.live.hidden === show) el.live.hidden = !show;
   };
   let liveRaf = 0;
@@ -682,6 +686,7 @@ export function createPageView(deps) {
   function follow(cur, o, jump = false) {
     if (!(P.follow || P.watching) || !P.doc || !P.doc.pages.length) return;
     if (paused()) { live(); return; }        // paused, nothing moves by itself, a word rewritten by a tap neither
+    if (gest) return;                        // the pages are being zoomed: the hand leads
     const spot = penSpot(cur, o);
     if (spot) P.spot = spot;
     const q = spotPx(spot || (jump ? P.spot : null));
@@ -709,7 +714,7 @@ export function createPageView(deps) {
     hand.down = false; hand.at = 0;
     P.follow = true;
     const o = P.doc && drawing(P.doc);
-    if (o) follow(P.cur, o, true);
+    if (o) follow(P.paintedDoc === P.doc ? P.cur : null, o, true);     // a newer layout: the spot kept
     live();
   }
 
@@ -728,6 +733,7 @@ export function createPageView(deps) {
   const clampZoom = (z) => { const c = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)); return Math.abs(c - 1) < ZOOM_SNAP ? 1 : c; };
   function setZoom(z) {
     zoom = z;
+    cssW = 0;                  // the column's width is read anew (the ResizeObserver comes after the next frame)
     el.pages.style.setProperty('--pg-zoom', String(z));
     el.zoomText.textContent = `${Math.round(z * 100)} %`;
     el.zoom.hidden = z === 1;
@@ -735,7 +741,10 @@ export function createPageView(deps) {
   /** A gesture starts with its centre at (x, y) (viewport px); by: 'touch', 'gesture', 'wheel'. */
   function gestureStart(x, y, by) {
     const r = el.pages.getBoundingClientRect();
-    gest = { by, x, y, s: 1, dx: 0, dy: 0 };
+    if (!Number.isFinite(x) || !Number.isFinite(y)) { const b = el.stage.getBoundingClientRect(); x = b.left + b.width / 2; y = b.top + b.height / 2; }
+    // the hand zooms: the view lets go of the pen, as when it scrolls (the button keeps it)
+    if (by !== 'button' && P.watching) { P.follow = false; hand.at = performance.now(); }
+    gest = { by, x, y, fx: x, fy: y, s: 1, raw: 1, dx: 0, dy: 0, sl: el.stage.scrollLeft, st: el.stage.scrollTop };
     down = null;
     el.pages.style.transformOrigin = `${x - r.left}px ${y - r.top}px`;
     el.pages.style.willChange = 'transform';
@@ -746,7 +755,10 @@ export function createPageView(deps) {
     if (!gest) return;
     gest.s = clampZoom(zoom * s) / zoom;
     if (!(gest.s > 0)) gest.s = 1;
-    gest.dx = x - gest.x; gest.dy = y - gest.y;
+    // a scroll the browser runs meanwhile (a pinch begun after the page already moved with one
+    // finger: its moves can no longer be held back) moves the pages already; only the rest here
+    gest.fx = x; gest.fy = y;
+    gest.dx = x - gest.x + (el.stage.scrollLeft - gest.sl); gest.dy = y - gest.y + (el.stage.scrollTop - gest.st);
     el.pages.style.transform = `translate(${gest.dx}px, ${gest.dy}px) scale(${gest.s})`;
   }
   /** The gesture ends: the pages take the zoom, the point under its centre stays put. */
@@ -756,7 +768,7 @@ export function createPageView(deps) {
     gest = null;
     clearTimeout(wheelTimer);
     noTapUntil = performance.now() + TAP_AFTER;
-    const x = g.x + g.dx, y = g.y + g.dy;
+    const x = g.fx, y = g.fy;
     // the page under the centre (or the nearest), and where on it the centre is
     let best = null;
     for (const f of P.frames) {
@@ -786,10 +798,11 @@ export function createPageView(deps) {
   const mid = (a, b) => [(a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2];
   let pinch0 = 0;
   function onPinchStart(e) {
+    if (gest && gest.by === 'touch' && e.touches.length < 2) gestureEnd();   // its end never came (the touched canvas went)
     if (e.touches.length !== 2 || (gest && gest.by !== 'gesture')) return;
     const [a, b] = e.touches;
-    if (gest) gest.by = 'touch';                          // Safari's gesture came first: the fingers lead
-    else gestureStart(...mid(a, b), 'touch');
+    if (gest) { gest = null; el.pages.style.transform = ''; }   // Safari's gesture came first: the fingers lead
+    gestureStart(...mid(a, b), 'touch');
     pinch0 = dist(a, b) / gest.s;
     P.follow = false;
   }
@@ -805,8 +818,11 @@ export function createPageView(deps) {
     e.preventDefault();                                 // not the browser's zoom of the whole app
     if (gest && gest.by !== 'wheel') return;
     if (!gest) gestureStart(e.clientX, e.clientY, 'wheel');
-    const step = e.deltaMode === 1 ? 0.05 : e.deltaMode === 2 ? 1 : 0.01;
-    gestureMove(gest.s * Math.exp(-e.deltaY * step), gest.x, gest.y);
+    // the scale is gathered unsnapped (each small step of a trackpad counts) and one step of a
+    // mouse wheel (about 100 px) zooms about 20 %
+    const d = Math.max(-20, Math.min(20, e.deltaY * (e.deltaMode === 1 ? 5 : e.deltaMode === 2 ? 100 : 1)));
+    gest.raw = Math.min(ZOOM_MAX / zoom, Math.max(ZOOM_MIN / zoom, gest.raw * Math.exp(-d * 0.01)));
+    gestureMove(gest.raw, gest.x, gest.y);
     clearTimeout(wheelTimer);
     wheelTimer = setTimeout(gestureEnd, WHEEL_REST);
   }

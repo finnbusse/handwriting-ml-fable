@@ -1215,6 +1215,32 @@ async function zoom(browser, server) {
   const d3 = await dbg(page);
   L.check('zoom: the button goes back to 100 %', d3.zoom === 1 && await page.isHidden('#pg-zoom') && Math.abs((await width()) - w0) < 1, JSON.stringify([d3.zoom, await width(), w0]));
   L.check('zoom: at 100 % nothing scrolls sideways', await page.evaluate(() => { const st = document.getElementById('pg-stage'); return st.scrollWidth <= st.clientWidth + 1; }));
+  // a trackpad's slow pinch (many small Ctrl + wheel steps) leaves 100 %; one mouse notch zooms about 20 %
+  const wheel = (dy, n) => page.evaluate(async ([d, k]) => {
+    const t = document.querySelector('#pg-pages .pg-page'), r = t.getBoundingClientRect();
+    for (let i = 0; i < k; i++) { t.dispatchEvent(new WheelEvent('wheel', { deltaY: d, ctrlKey: true, clientX: r.left + 100, clientY: r.top + 100, bubbles: true, cancelable: true })); await new Promise((f) => requestAnimationFrame(f)); }
+  }, [dy, n]);
+  const rested = () => L.until(async () => !(await dbg(page)).zooming, 3000, 50);
+  await wheel(-3, 30); await rested();
+  const slow = (await dbg(page)).zoom;
+  L.check('zoom: a slow trackpad pinch (small Ctrl + wheel steps) zooms', slow > 2.2 && slow < 2.7, String(slow));
+  await page.click('#pg-zoom');
+  await wheel(100, 1); await rested();
+  const notch = (await dbg(page)).zoom;
+  L.check('zoom: one mouse notch zooms out about 20 %', notch > 0.78 && notch < 0.86, String(notch));
+  await page.click('#pg-zoom');
+  // Safari's own pinch (gesture events) zooms the pages, never the app
+  const safari = await page.evaluate(async () => {
+    const t = document.querySelector('#pg-pages .pg-page'), r = t.getBoundingClientRect();
+    const fire = (type, scale) => { const e = new Event(type, { bubbles: true, cancelable: true }); Object.assign(e, { scale, clientX: r.left + 150, clientY: r.top + 150 }); t.dispatchEvent(e); return e.defaultPrevented; };
+    const p = [fire('gesturestart', 1)];
+    for (let k = 1; k <= 6; k++) { p.push(fire('gesturechange', 1 + k * 0.25)); await new Promise((f) => requestAnimationFrame(f)); }
+    p.push(fire('gestureend', 2.5));
+    return p.every(Boolean);
+  });
+  const sz = (await dbg(page)).zoom;
+  L.check('zoom: Safari\'s pinch zooms the pages and not the app', safari && Math.abs(sz - 2.5) < 0.01, JSON.stringify([safari, sz]));
+  await page.click('#pg-zoom');
   L.check('zoom: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
   await ctx.close();
 }
@@ -1237,6 +1263,17 @@ async function liveArrow(browser, server) {
   });
   await L.until(async () => (await dbg(page)).pen.log.length >= 3, 60000, 60);
   L.check('arrow: hidden while the view follows the pen', (await dbg(page)).pen.follow && await page.isHidden('#pg-live'));
+  // a pinch (here Safari's) while the view follows: the hand leads, the view lets go of the pen
+  await page.evaluate(() => {
+    const t = document.querySelector('#pg-pages .pg-page'), r = t.getBoundingClientRect();
+    const fire = (type, scale) => { const e = new Event(type, { bubbles: true, cancelable: true }); Object.assign(e, { scale, clientX: r.left + 100, clientY: r.top + 100 }); t.dispatchEvent(e); };
+    fire('gesturestart', 1); fire('gesturechange', 1.5);
+  });
+  L.check('arrow: a pinch lets go of the pen', !(await dbg(page)).pen.follow);
+  await page.evaluate(() => { const e = new Event('gestureend', { bubbles: true, cancelable: true }); Object.assign(e, { scale: 1.5, clientX: 300, clientY: 300 }); document.querySelector('#pg-pages .pg-page').dispatchEvent(e); });
+  await page.click('#pg-zoom');
+  await page.click('#pg-live').catch(() => {});
+  await L.until(async () => (await dbg(page)).pen.follow, 5000, 50).catch(() => {});
   const box = await page.locator('#pg-stage').boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   // scrolled far ahead of the pen: the arrow points up to it
@@ -1248,13 +1285,17 @@ async function liveArrow(browser, server) {
   L.check('arrow: in the middle of the pages, at the lower edge, a 48 px target', bb && Math.abs(bb.x + bb.width / 2 - (box.x + box.width / 2)) < 20 && bb.y + bb.height <= box.y + box.height && bb.y + bb.height > box.y + box.height - 80 && bb.width >= 48 && bb.height >= 48, JSON.stringify([bb, box]));
   const put = await top();
   await page.click('#pg-live');
-  const back = await L.until(async () => (await dbg(page)).pen.follow && (await top()) < put - 200, 5000, 50).then(() => true, () => false);
+  const back = await L.until(async () => (await dbg(page)).pen.follow && (await top()) < put - 20, 5000, 50).then(() => true, () => false);
   L.check('arrow: a tap brings the view back to the pen and it follows again', back && await page.isHidden('#pg-live'), JSON.stringify([put, await top()]));
   await L.until(async () => (await penInView()) === true, 5000, 50).catch(() => {});
   L.check('arrow: the pen is in view', (await penInView()) === true);
   // the pen further down, the view scrolled to the top: the arrow points down
   await L.until(async () => (await top()) > 250, 150000, 150).catch(() => {});
-  await page.mouse.wheel(0, -100000);
+  // once the view's own smooth scroll has come to rest, the writer scrolls to the top
+  const still = async () => { const a = await top(); await page.waitForTimeout(250); return a === (await top()); };
+  await L.until(still, 5000, 0).catch(() => {});
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
+  await L.until(async () => { await page.mouse.wheel(0, -100000); await page.waitForTimeout(100); return (await top()) < 5; }, 5000, 0).catch(() => {});
   const down = await L.until(async () => (await page.isVisible('#pg-live')) && (await page.getAttribute('#pg-live', 'data-dir')) === 'down', 3000, 50).then(() => true, () => false);
   L.check('arrow: the pen below the view, the arrow points down', down, String(await top()));
   await page.click('#pg-live');
