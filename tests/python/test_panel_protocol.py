@@ -454,3 +454,61 @@ def test_experiments_workflow_takes_its_inputs_through_the_environment():
                        env=dict(os.environ, RUN_NAME="e1", RUN_OPTS="--code-ref 5c53252",
                                 RUN_ARGS="--epochs 12 --x 'a b'; echo PWNED"))
     assert r.stdout == "[python][e1][--upload][--code-ref][5c53252][--][--epochs][12][--x][a b;][echo][PWNED]"
+
+
+# ------------------------------------------------------------ an experiment that starts from a stored model
+def fake_model_repo(monkeypatch, panel_study, folder):
+    asked = []
+
+    def resolve(base, store, repo_of):
+        asked.append((base, store, repo_of()[1]))
+        return folder
+    monkeypatch.setattr(panel_study, "resolve_base", resolve)
+    monkeypatch.setattr(panel_study, "hf_api", lambda: FakeApi())
+    monkeypatch.setattr(panel_study, "model_repo", lambda api, given: "me/models")
+    return asked
+
+
+def test_experiment_fetches_an_init_from_the_model_repo(tmp_path, monkeypatch):
+    import experiment
+    import panel_study
+    got, store = str(tmp_path / "got"), str(tmp_path / "store")
+    asked = fake_model_repo(monkeypatch, panel_study, got)
+    assert experiment.fetch_init(["--lr", "1e-3", "--init", "hf:experiments/mixb/best", "--seed", "1"], store) == \
+        ["--lr", "1e-3", "--init", got, "--seed", "1"]
+    assert asked == [("hf:experiments/mixb/best", store, "me/models")]
+    # a local folder, no --init, or an --init without a value: as given, and the hub is not asked
+    for extra in (["--init", "runs/x/best", "--seed", "1"], ["--epochs", "3"], ["--epochs", "3", "--init"]):
+        assert experiment.fetch_init(extra, store) == extra
+    assert len(asked) == 1
+
+
+def test_experiment_trains_from_the_fetched_init_and_records_the_given_name(tmp_path, monkeypatch, capsys):
+    import experiment
+    import panel_study
+    got = str(tmp_path / "got")
+    fake_model_repo(monkeypatch, panel_study, got)
+    calls = []
+
+    def fake_run(argv, **k):
+        calls.append(argv)
+        out = argv[argv.index("--out") + 1]
+        if "hw.train" in argv:
+            for which in ("best", "last"):
+                os.makedirs(os.path.join(out, which))
+                json.dump({"epoch": 1}, open(os.path.join(out, which, "meta.json"), "w"))
+        else:
+            os.makedirs(out)
+            json.dump({"epoch": 1, "first_try": 0.9, "drift": 0.01, "dots": 0.9, "dots_capital_umlauts": 0.8,
+                       "delivered_faulty": 0.0, "delivered_missing_dots": 0.0},
+                      open(os.path.join(out, "metrics.json"), "w"))
+        return subprocess.CompletedProcess(argv, 0)
+    monkeypatch.setattr(experiment.subprocess, "run", fake_run)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    given = ["--init", "hf:experiments/mixb/best", "--epochs", "1"]
+    monkeypatch.setattr(sys, "argv", ["experiment.py", "t1", "--root", str(tmp_path / "runs"), "--"] + given)
+    experiment.main()
+    train = [c for c in calls if "hw.train" in c][0]
+    assert train[train.index("--init") + 1] == got and train[-2:] == ["--epochs", "1"]
+    # the record names the stored model, not a folder of this machine
+    assert json.load(open(tmp_path / "runs" / "t1" / "args.json"))["train_args"] == given

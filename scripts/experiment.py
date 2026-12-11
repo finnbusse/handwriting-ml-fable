@@ -13,6 +13,11 @@ try several variants side by side on free runners.
 trains with hw/ as it was at that commit (or, with --code-paths, with single
 files from it); the evaluation always uses the current code, so that recipes
 of different dates are measured alike.
+
+    python scripts/experiment.py from-mix -- --init hf:experiments/mixb/best --adapter lora
+
+starts from a model stored in the model repo (a shared base of mix.py, an
+earlier experiment): hw.train's --init may name its folder there as "hf:<path>".
 """
 import argparse
 import json
@@ -39,6 +44,19 @@ def brush_pictures(out: str) -> list[str]:
             return []
     return sorted(os.path.relpath(os.path.join(d, f), out) for d, _, files in os.walk(out) for f in files
                   if f == "real_vs_model.png")
+
+
+def fetch_init(extra: list[str], store: str) -> list[str]:
+    """hw.train's options with an --init of the model repo ("hf:experiments/mixb/best", written as a base of
+    panel_study.py) downloaded into `store` and named by its local folder.  Anything else: as given."""
+    k = extra.index("--init") + 1 if "--init" in extra else len(extra)
+    if k >= len(extra) or not extra[k].startswith("hf:"):
+        return extra
+    import panel_study
+
+    api = panel_study.hf_api()
+    local = panel_study.resolve_base(extra[k], store, lambda: (api, panel_study.model_repo(api, None)))
+    return extra[:k] + [local] + extra[k + 1:]
 
 
 def main():
@@ -101,8 +119,9 @@ def main():
                   "averaged weights", flush=True)
         resume = ["--resume-from", prev]
     try:
+        # (args.json below keeps `extra` as given: the stored model's name, not a folder of this machine)
         subprocess.run([sys.executable, "-m", "hw.train", "--out", out, "--threads", threads, "--sample-every", "0"]
-                       + extra + resume, check=True, env=env, cwd=ROOT)
+                       + fetch_init(extra, os.path.join(args.root, "_init")) + resume, check=True, env=env, cwd=ROOT)
     finally:
         if args.code_ref:
             git("checkout", "HEAD", "--", *args.code_paths)
