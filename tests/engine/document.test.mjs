@@ -6,8 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { HandwritingModel, makeRandom, writePiece } from '../../web/js/engine/engine.js';
 import {
   planDocument, pieceSeed, paperGeometry, preparePiece, layoutDocument, relayoutDocument, wordAt, pieceBoxes,
-  sizeCorrection, typicalSize, sitLine, DOC_PAPERS, PAGE, MARGIN, SIZE_CLAMP,
+  sizeCorrection, typicalSize, sitLine, paginate, DOC_PAPERS, PAGE, MARGIN, SIZE_CLAMP,
 } from '../../web/js/generate/document.js';
+import { parseMarkup } from '../../web/js/generate/markup.js';
+import { createLayouts, serve, penOrder, settledPieces, FIRST_PIECES } from '../../web/js/generate/pen.js';
+import { decisions } from '../../web/js/diag.js';
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 if (!fs.existsSync(path.join(dir, 'model.json'))) { console.log('SKIP: no fixtures'); process.exit(0); }
@@ -185,6 +188,275 @@ const sd = (v) => { const m = v.reduce((s, x) => s + x, 0) / v.length; return Ma
 check(sd(after) < sd(est), `size evening narrows the estimated size: sd ${sd(est).toFixed(3)} -> ${sd(after).toFixed(3)}`);
 check(written.every((w) => { const f = sizeCorrection(w.estimate, typ); return f >= SIZE_CLAMP[0] && f <= SIZE_CLAMP[1]; }), 'corrections stay inside the clamp');
 check(sizeCorrection(NaN, typ) === 1 && sizeCorrection(typ + 5, typ) === SIZE_CLAMP[0] && sizeCorrection(typ - 5, typ) === SIZE_CLAMP[1], 'no estimate: no correction; far off: clamped');
+
+// 7. long texts (no length limit on the field): ink without the model, every character a
+//    zigzag of three points, a piece's words as its text has them (preparePiece's shape)
+const inkOf = (pl) => ({
+  text: pl.text, ok: true, problems: [], flags: [], estimate: 1,
+  words: pl.text.split(' ').map((t) => {
+    const n = [...t].length, p = new Float32Array(9 * n);
+    for (let j = 0; j < n; j++) { const x = 0.6 * j; p[9 * j] = x; p[9 * j + 3] = x + 0.3; p[9 * j + 4] = -1; p[9 * j + 6] = x + 0.6; p[9 * j + 8] = j === n - 1 ? 1 : 0; }
+    return { text: t, points: p, level: 0, x0: 0, x1: 0.6 * n, size: 1 };
+  }),
+});
+const SENT = ['Die Stadt wuchs mit dem Handel und dem Handwerk.', 'Viele zogen vom Land in die Städte, weil sie dort Arbeit suchten.',
+  'Die Zünfte regelten Preise und die Ausbildung der Lehrlinge.', 'Als die Pest ausbrach, starb fast die Hälfte der Menschen.', 'Wer ein Jahr in der Stadt lebte, war frei.'];
+/** About `target` characters of Markdown: headings, marks, arrows, lists, tables, boxes. */
+function longText(target) {
+  const out = ['# Die Stadt im Mittelalter', ''];
+  const t = (k) => SENT[k % SENT.length];
+  for (let i = 0, len = 0; len < target; i++) {
+    const lines = [`## ${i + 1}. Abschnitt`, `${t(i)} **${t(i + 1)}** ${t(i + 2)} ==${t(i + 3)}== -> ${t(i + 4)}`, '',
+      `- ${t(i + 1)}`, `  - ${t(i + 2)}`, `1. ${t(i + 3)}`, `2. ${t(i + 4)}`, `- [x] ${t(i)}`, '',
+      ...(i % 3 === 0 ? ['| Begriff | Erklärung | Jahr |', '|:--|:--|--:|', `| Zunft | ${t(i)} | ${1200 + i} |`, `| Markt | ${t(i + 1)} | ${1300 + i} |`, ''] : []),
+      ...(i % 4 === 1 ? [`> **Merke:** ${t(i + 2)}`, `> ${t(i + 3)}`, ''] : []),
+      `${t(i + 2)} ${t(i + 3)} ${t(i + 4)}`, ''];
+    for (const l of lines) { out.push(l); len += l.length + 1; }
+  }
+  return out.join('\n');
+}
+const since = (t0) => performance.now() - t0;
+const set7 = { paper: 'liniert', seed: 7, bias: 0.4 };
+{
+  // a token of 200 000 characters (a pasted URL) in a document with marks: planned and laid
+  // out, not 'Maximum call stack size exceeded'
+  let ok = true, msg = '';
+  try {
+    const p = planDocument(parseMarkup(`# Link\n\nhttps://example.com/?q=${'a'.repeat(200000)} und **mehr**`, 'markdown'), (x) => model.normalize(x));
+    const d = layoutDocument(p, p.pieces.map(inkOf), set7, opts);
+    ok = d.complete && p.pieces.some((pc) => pc.text.length > 200000);
+  } catch (e) { ok = false; msg = String(e); }
+  check(ok, `a 200 000-character token is planned and laid out ${msg}`);
+}
+{
+  // a document of 400 000 characters plans and lays out in time (generous bounds for a loaded
+  // machine: here about 1 and 3 s), the model's normalize asked once per distinct character
+  const text = longText(400000);
+  const doc = parseMarkup(text, 'markdown');
+  let calls = 0;
+  let t0 = performance.now();
+  const p = planDocument(doc, (x) => { calls++; return model.normalize(x); });
+  const planMs = since(t0);
+  const ink = p.pieces.map(inkOf);
+  t0 = performance.now();
+  const d = layoutDocument(p, ink, set7, opts);
+  const layMs = since(t0);
+  check(planMs < 30000 && layMs < 90000, `400 000 characters: plan ${planMs.toFixed(0)} ms, layout ${layMs.toFixed(0)} ms (${p.pieces.length} pieces, ${d.pages.length} pages)`);
+  check(d.complete && d.pages.length > 150 && d.pages.every((pg) => pg.words.length), `400 000 characters: every piece placed, no empty page (${d.placed} of ${p.pieces.length}, ${d.pages.length} pages)`);
+  check(calls < text.length / 3, `normalize asked ${calls} times for ${text.length} characters (once per token and per distinct character)`);
+}
+{
+  // pagination (paginate) as it was, a row's chain walked from every row: the same pages for
+  // any rows, and linear where that was quadratic (a box or a heading longer than a page)
+  const reference = (rows, nLines) => {
+    const pagesRows = [];
+    let cur = null, line = 0, chainUntil = -1;
+    const chainEnd = (r) => {
+      let e = r;
+      for (;;) {
+        if (rows[e].box !== null && rows[e].kind !== 'break') while (e + 1 < rows.length && rows[e + 1].box === rows[e].box) e++;
+        if (rows[e].trow !== undefined) while (e + 1 < rows.length && rows[e + 1].trow === rows[e].trow) e++;
+        if (!rows[e].keep) return e;
+        let n = e + 1;
+        while (n < rows.length && rows[n].kind === 'blank') n++;
+        if (n >= rows.length || rows[n].kind === 'break') return e;
+        e = n;
+      }
+    };
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      if (row.kind === 'break') { cur = null; continue; }
+      if (r > chainUntil && row.kind !== 'blank' && (row.keep || row.box !== null || row.trow !== undefined)) {
+        let e = chainEnd(r);
+        if (e - r + 1 > nLines && row.keep) { e = r; while (rows[e].keep && e + 1 < rows.length) e++; }
+        if (e - r + 1 <= nLines) { if (cur && line + (e - r + 1) > nLines) cur = null; chainUntil = e; }
+      }
+      if (row.kind === 'blank' && !cur) continue;
+      if (!cur) { cur = []; pagesRows.push(cur); line = 0; }
+      row.page = pagesRows.length - 1; row.line = line; cur.push(row);
+      if (++line >= nLines) cur = null;
+    }
+    return pagesRows;
+  };
+  const rnd = makeRandom(11);
+  let differ = 0;
+  for (let c = 0; c < 3000; c++) {
+    const rows = [], n = 1 + Math.floor(rnd.uniform() * 300), nLines = 2 + Math.floor(rnd.uniform() * 40);
+    let box = null, trow;
+    for (let r = 0; r < n; r++) {
+      const u = rnd.uniform();
+      if (rnd.uniform() < 0.15) box = rnd.uniform() < 0.4 ? null : Math.floor(rnd.uniform() * 4);
+      if (rnd.uniform() < 0.2) trow = rnd.uniform() < 0.5 ? undefined : Math.floor(rnd.uniform() * 5);
+      const kind = u < 0.2 ? 'blank' : u < 0.24 ? 'break' : u < 0.27 ? 'rule' : 'text';
+      rows.push({ kind, box: kind === 'break' && rnd.uniform() < 0.8 ? null : box, ...(trow !== undefined ? { trow } : {}), ...(rnd.uniform() < (c % 2 ? 0.6 : 0.12) ? { keep: true } : {}) });
+    }
+    const a = rows.map((x) => ({ ...x })), b = rows.map((x) => ({ ...x }));
+    const pa = paginate(a, nLines), pb = reference(b, nLines);
+    const at = (rs, ps) => JSON.stringify([rs.map((x) => [x.page, x.line]), ps.map((pg) => pg.length)]);
+    if (at(a, pa) !== at(b, pb)) differ++;
+  }
+  check(differ === 0, `paginate places rows as before (${differ} of 3000 random row lists differ)`);
+  // a box and a heading far longer than a page: the same pages as before (a few thousand
+  // rows), and a million rows in about 100 ms (many minutes before)
+  const longRows = (box, heading) => {
+    const rows = [];
+    for (let r = 0; r < box; r++) rows.push({ kind: 'text', box: 1 });
+    for (let r = 0; r < heading; r++) rows.push({ kind: 'text', box: null, keep: true });
+    rows.push({ kind: 'text', box: null });
+    return rows;
+  };
+  const small = longRows(5000, 2000), sa = small.map((x) => ({ ...x })), sb = small.map((x) => ({ ...x }));
+  check(JSON.stringify(paginate(sa, 33).map((pg) => pg.length)) === JSON.stringify(reference(sb, 33).map((pg) => pg.length)), 'a box and a heading longer than a page: paginated as before');
+  const big = longRows(1000000, 300000);
+  const t0 = performance.now();
+  const pages = paginate(big, 33);
+  check(since(t0) < 5000 && pages.length >= Math.ceil(big.length / 33), `a million rows in one box and a heading of 300 000: paginated in ${since(t0).toFixed(0)} ms, ${pages.length} pages`);
+  // a quoted e-mail of 400 000 characters ('> ' on every line, one box) lays out in time
+  const mail = longText(400000).replace(/^\|.*$/gm, '').replace(/[#>*=]|-> |^- |^\d\. /gm, '').split('\n').map((l) => `> ${l}`).join('\n');
+  const mp = planDocument(parseMarkup(mail, 'markdown'), (x) => model.normalize(x));
+  const q0 = performance.now();
+  const md = layoutDocument(mp, mp.pieces.map(inkOf), set7, opts);
+  check(since(q0) < 90000 && md.complete && md.pages.length > 200 && md.pages.every((pg) => pg.frames.length === 1), `a quoted e-mail of ${mail.length} characters: laid out in ${since(q0).toFixed(0)} ms, ${md.pages.length} pages, one frame on each`);
+}
+{
+  // settledPieces over a numbered list of 150 000 items (more than a call takes arguments)
+  const n = 150000, plan = { rich: true, pieces: [], paragraphs: [], lines: [], blocks: [] };
+  for (let i = 0; i < n; i++) {
+    plan.pieces.push({ index: i, text: `${i + 1}. Eintrag`, para: i, block: i });
+    plan.paragraphs.push([i]); plan.lines.push({ block: i, kind: 'text' });
+    plan.blocks.push({ type: 'item', marker: 'number', level: 1, align: 'left', box: null, lines: [i] });
+  }
+  let got = null;
+  try { got = settledPieces(plan, [{}, {}], true, null); } catch (e) { got = String(e); }
+  check(got === 0, `settledPieces over a numbered list of ${n} items: held at its start (${got})`);
+}
+
+// 8. the layout worker (pen.js: createLayouts) with a stand-in Worker that answers through
+//    serve() as pen.js does in a worker: messages cloned, buffers handed over
+globalThis.self = globalThis;
+const workers = [];
+class FakeWorker {
+  constructor() { this.runs = new Map(); this.hang = FakeWorker.hang; this.served = 0; this.skipped = 0; this.head = null; workers.push(this); }
+  postMessage(m) {
+    const data = structuredClone(m);
+    setTimeout(() => {
+      if (this.dead || (this.hang && data.op === 'layout')) return;
+      const out = serve(this.runs, data);
+      if (!out) return;
+      this.served++;
+      // the answer before given again (nothing it read came): its doc head is the same object
+      if (out.msg.doc && out.msg.doc === this.head) this.skipped++;
+      this.head = out.msg.doc;
+      const msg = structuredClone(out.msg, { transfer: out.transfer });
+      if (this.onmessage) this.onmessage({ data: msg });
+    }, FakeWorker.delay);
+  }
+  terminate() { this.dead = true; }
+}
+FakeWorker.hang = false; FakeWorker.delay = 0;
+globalThis.Worker = FakeWorker;
+const until = (p, ms) => Promise.race([p, new Promise((res) => setTimeout(() => res('timeout'), ms))]);
+// what the layout is when done here from scratch (as pen.js's layoutRun)
+function direct(plan, written, settings) {
+  const fixed = written.slice(0, FIRST_PIECES).filter(Boolean).length === Math.min(FIRST_PIECES, plan.pieces.length);
+  const d = layoutDocument(plan, written, settings, { ...opts, typical: fixed ? typicalSize(written, FIRST_PIECES) : undefined });
+  return { doc: d, order: penOrder(d, plan), settled: settledPieces(plan, written, fixed, d), fixed };
+}
+const bytes = (res) => {
+  if (!res || typeof res !== 'object') return String(res);
+  const d = res.doc, pages = d.pages.map((p) => ({ ...p, strokes: p.strokes.map((q) => Array.from(q)), bands: (p.bands || []).map((b) => ({ ...b, points: Array.from(b.points) })) }));
+  return JSON.stringify([{ ...d, pages, keys: Object.keys(d), holes: Object.keys(d.pieces), n: d.pieces.length }, res.order.map((o) => Array.from(o)), res.settled, res.fixed]);
+};
+{
+  // round after round, pieces coming out of order and a rewrite: what the page gets is what a
+  // layout here gives, a page that came out as before the same object as before
+  const src = parseMarkup(longText(9000), 'markdown');
+  const p = planDocument(src, (x) => model.normalize(x)), ink = p.pieces.map(inkOf), N = p.pieces.length;
+  const L = createLayouts(), have = [];
+  L.start(1, p, opts);
+  let rounds = 0, same = 0, wrong = 0, prev = [];
+  const arrive = [...Array(N).keys()];
+  for (let i = 0; i + 3 < N; i += 4) arrive.splice(i, 4, arrive[i + 2], arrive[i], arrive[i + 3], arrive[i + 1]);
+  for (let j = 0; j < N; j++) {
+    const i = arrive[j];
+    have[i] = ink[i]; L.piece(1, i, ink[i]);
+    if (j % 23 && j !== N - 1) continue;
+    if (j === 230) { const w = inkOf({ text: p.pieces[2].text }); w.words[0].x1 *= 1.3; have[2] = w; L.piece(1, 2, w); }   // a rewrite
+    const settings = { ...set7, paper: j % 5 === 0 ? 'kariert' : 'liniert' };
+    const got = await L.layout(1, settings);
+    rounds++;
+    if (bytes(got) !== bytes(direct(p, have, settings))) wrong++;
+    same += got.doc.pages.filter((pg, k) => pg === prev[k]).length;
+    prev = got.doc.pages;
+  }
+  check(wrong === 0 && rounds > 20, `the worker's answers are the layout done here (${wrong} of ${rounds} rounds differ)`);
+  check(same > rounds, `pages that came out as before are kept, not sent again (${same} in ${rounds} rounds)`);
+  check(L.offThread && workers.length === 1, 'laid out in the worker throughout');
+  // the deadline grows with the work: 15 s at least, 2 ms a piece, ten rounds as the last
+  check(L.deadline(1) === Math.max(15000, 2 * N), `deadline ${L.deadline(1)} ms for ${N} pieces`);
+  FakeWorker.delay = 1700;
+  await L.layout(1, set7);
+  check(L.deadline(1) >= 17000, `deadline ${L.deadline(1)} ms after a round of 1.7 s: ten times that`);
+  FakeWorker.delay = 0;
+}
+{
+  // a piece held back while the ones after it come: the layout stops at it, so the answer is
+  // the one before, given again without laying out; not when a number label comes (its
+  // list's text column follows all of its labels), a rewrite before it, or other settings
+  const list = Array.from({ length: 14 }, (_, i) => `${i + 1}. Eintrag Nummer ${i + 1} mit etwas Text`).join('\n');
+  const p = planDocument(parseMarkup(`# Liste\n\n${list}\n\nEin Absatz mit etwas Text dazwischen.\n\n${list}`, 'markdown'), (x) => model.normalize(x));
+  const ink = p.pieces.map(inkOf), N = p.pieces.length, have = [];
+  const label = (i) => p.lines.some((l) => l.items.some((it) => it.label && it.piece === i));
+  const L = createLayouts(), wk = workers[workers.length - 1];
+  L.start(2, p, opts);
+  const hold = p.pieces.findIndex((pc, i) => i > 8 && label(i));      // the third or so item of the first list
+  let wrong = 0, rounds = 0;
+  const round = async (settings = set7) => { const got = await L.layout(2, settings); rounds++; if (bytes(got) !== bytes(direct(p, have, settings))) wrong++; };
+  for (let i = 0; i < N; i++) if (i !== hold) { have[i] = ink[i]; L.piece(2, i, ink[i]); if (i > hold || i % 3 === 0) await round(i % 11 === 0 ? { ...set7, size: 'gross' } : set7); }
+  const skipped = wk.skipped;
+  const w = inkOf({ text: p.pieces[1].text }); w.words[0].x1 *= 1.2; have[1] = w; L.piece(2, 1, w); await round();     // a rewrite before it
+  have[hold] = ink[hold]; L.piece(2, hold, ink[hold]); await round();
+  check(wrong === 0 && skipped > 10 && skipped < rounds - 10 && wk.skipped === skipped, `a piece held back: the answer before given again ${skipped} times in ${rounds} rounds, and every answer the layout done here (${wrong} differ)`);
+}
+{
+  // a small document whose worker does not answer: laid out here, as before
+  self.HW_TEST_LIMITS = { layout: 150 };
+  FakeWorker.hang = true;
+  workers.length = 0;
+  const p = planDocument(longText(3000), (x) => model.normalize(x)), ink = p.pieces.map(inkOf);
+  const L = createLayouts();
+  L.start(1, p, opts);
+  ink.forEach((w, i) => L.piece(1, i, w));
+  const got = await until(L.layout(1, set7), 5000);
+  check(bytes(got) === bytes(direct(p, ink, set7)) && !L.offThread && decisions().layout.value === 'direkt', `a small document without an answer: laid out here (${decisions().layout.value})`);
+  FakeWorker.hang = false;
+}
+{
+  // a big one (more than 3 000 pieces): a new worker gets the run again and answers; nothing
+  // is laid out here
+  workers.length = 0;
+  FakeWorker.hang = true;
+  const p = planDocument(longText(80000).replace(/^\|.*$/gm, ''), (x) => model.normalize(x)), ink = p.pieces.map(inkOf), N = p.pieces.length;
+  const L = createLayouts();
+  L.start(7, p, opts);
+  ink.forEach((w, i) => { if (i < N - 9) L.piece(7, i, w); });
+  const first = L.layout(7, set7);
+  FakeWorker.hang = false;           // the next worker answers
+  const got = await until(first, 20000);
+  const part = ink.map((w, i) => (i < N - 9 ? w : undefined));
+  check(N > 3000 && workers.length === 2 && workers[1].served >= 1 && L.offThread && bytes(got) === bytes(direct(p, part, set7)), `a big document without an answer: a new worker lays it out (${N} pieces, ${workers.length} workers)`);
+  // that one never answers either, nor the one after: no layout while pieces are missing, the
+  // whole document once all are there
+  FakeWorker.hang = true;
+  workers[1].hang = true;
+  const none = await until(L.layout(7, set7), 20000);
+  check(none === null && workers.length === 3 && !L.offThread, `no worker answers a big document: not laid out here while pieces are missing (${bytes(none).slice(0, 40)}, ${workers.length} workers)`);
+  ink.forEach((w, i) => { if (i >= N - 9) L.piece(7, i, w); });
+  const all = await until(L.layout(7, set7), 60000);
+  check(bytes(all) === bytes(direct(p, ink, set7)), 'every piece written: laid out here once');
+  FakeWorker.hang = false;
+  self.HW_TEST_LIMITS = undefined;
+}
 
 console.log(JSON.stringify({ pieces: plan.pieces.length, write_ms: Math.round(writeMs), pages_long: full.pages.length, sd_before: +sd(est).toFixed(3), sd_after: +sd(after).toFixed(3), failures }));
 process.exit(failures ? 1 : 0);

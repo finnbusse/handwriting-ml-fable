@@ -150,18 +150,36 @@ export function createPageView(deps) {
     P.done.clear();
   }
 
+  // While pieces still arrive, a round starts no sooner than a frame, and no sooner than the
+  // last round took, after that one ended (laying stays set meanwhile): a round of a long
+  // document takes seconds (400 000 characters: 1.5-2 s in Node, about five times that on a
+  // phone), and back to back they kept a core busy for the whole run, beside the engines.
+  // The pen draws only what is settled, so it waits at most that long more; the round after
+  // the last piece is not held back.
+  const FRAME_MS = 16;
+  let pace = 0, roundEnd = -Infinity, roundMs = 0;
+  const pacing = (r) => P.phase === 'writing' && r.done < r.plan.pieces.length;
+
   /** The pieces written so far laid out again with the current paper and size: in the
    *  layout worker (pen.js), one request at a time; asked for again meanwhile, it runs once
-   *  more afterwards with what has come in. */
-  function relayout() {
+   *  more afterwards with what has come in.  now: not held back (the wait is over). */
+  function relayout(now = false) {
     P.stale = false;
     const r = P.run;
     if (!r) { emptyLayout(); flushWaiters(); return; }
-    if (P.laying) { P.again = true; return; }
+    if (P.laying) {
+      P.again = true;
+      // the last piece came while the next round waited its turn: it starts at once
+      if (pace && !pacing(r)) { clearTimeout(pace); pace = 0; P.laying = false; P.again = false; relayout(true); }
+      return;
+    }
     P.laying = true;
-    const asked = P.posted;
+    const wait = now || !pacing(r) ? 0 : roundEnd + Math.max(FRAME_MS, roundMs) - performance.now();
+    if (wait > 0) { pace = setTimeout(() => { pace = 0; P.laying = false; P.again = false; relayout(true); }, wait); return; }
+    const asked = P.posted, t0 = performance.now();
     layouts().layout(r.id, docSettings()).then((res) => {
       P.laying = false;
+      roundEnd = performance.now(); roundMs = roundEnd - t0;
       if (res && r === P.run) applyLayout(r, res, asked);
       if (P.again) { P.again = false; relayout(); } else flushWaiters();
     });

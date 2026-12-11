@@ -15,11 +15,20 @@
 import { layoutDocument, typicalSize } from './document.js';
 import { decide, note, limit } from '../diag.js';
 
-// A layout the worker has not answered within this long is done here, and so is every one
-// after it.  The largest document the page takes (40 000 characters: 2 448 pieces, 44 pages
-// of lists and boxes) takes 80-180 ms to lay out in Node, about five times that on the page
-// with the CPU slowed 4x (see above): 15 s leaves room for a slow phone many times over.
-const LAYOUT_MS = 15000;
+// How long the worker may take to answer a layout: at least LAYOUT_MS, ten times the last
+// round of the run it answered, and 2 ms a piece laid out.  A layout costs what the
+// document holds: 40 000 characters of lists, boxes and tables (2 218 pieces, 31 pages) take
+// 280-350 ms in Node, 400 000 characters (22 149 pieces, 304 pages) 1.4-2 s, about five
+// times that on a phone with the CPU slowed 4x (see above): 7-10 s, too close to a fixed 15 s.
+// A worker that does not answer in time or fails: a document of up to BIG_PIECES pieces is
+// laid out here from then on, and so is every layout after it, as before.  A bigger one is
+// not laid out here while it is written (seconds a round, holding the page, round after
+// round): a new worker is started and given the runs again (start and every piece the page
+// holds), RESPAWNS times; after that only a document with every piece written is laid out
+// here, once, and the pages shown meanwhile stay as they are.  Where no module worker starts
+// at all, every layout runs here, as before.
+const LAYOUT_MS = 15000, LAYOUT_ROUNDS = 10, LAYOUT_PIECE_MS = 2;
+const BIG_PIECES = 3000, RESPAWNS = 2;
 
 // The page's typical letter size is the median of the first pieces only (document.js:
 // typicalSize), so that nothing shown moves while the rest arrives.  The pen writes only what
@@ -68,7 +77,9 @@ export function penOrder(doc, plan) {
   const later = doc.pages.map(() => -1);
   for (let pi = doc.pages.length - 2; pi >= 0; pi--) {
     const ws = doc.pages[pi + 1].words;
-    later[pi] = ws.length ? Math.min(...ws.map((w) => w.piece)) : later[pi + 1];
+    let first = Infinity;
+    for (const w of ws) first = Math.min(first, w.piece);
+    later[pi] = ws.length ? first : later[pi + 1];
   }
   let need = 0;
   return doc.pages.map((page, pi) => {
@@ -152,7 +163,12 @@ export function settledPieces(plan, written, fixed, doc = null) {
   if (!plan.rich || f === N) return f;
   const groups = [];
   const span = (ks) => { let a = Infinity, b = -1; for (const k of ks) for (const i of plan.paragraphs[k] || []) { a = Math.min(a, i); b = Math.max(b, i + 1); } return b < 0 ? null : [a, b]; };
-  const join = (list) => { const s = list.filter(Boolean); return s.length ? [Math.min(...s.map((x) => x[0])), Math.max(...s.map((x) => x[1]))] : null; };
+  // folded, not spread: a numbered list of 130 000 items or more would overflow the stack
+  const join = (list) => {
+    let a = Infinity, b = -Infinity, any = false;
+    for (const x of list) if (x) { a = Math.min(a, x[0]); b = Math.max(b, x[1]); any = true; }
+    return any ? [a, b] : null;
+  };
   const blockSpan = plan.blocks.map((b) => span(b.lines));
   const add = (g) => { if (g) groups.push(g); };
   // boxes: consecutive blocks of one box
@@ -199,8 +215,13 @@ export function settledPieces(plan, written, fixed, doc = null) {
   return R;
 }
 
-/** One run's layout state: the plan, what is written, the typical size once fixed. */
-const newRun = (plan, opts, written = []) => ({ plan, opts, written, typical: undefined, sent: [] });
+/** One run's layout state: the plan, what is written (count: how many pieces), the typical
+ *  size once fixed; in the worker what the page was last given of it (pack). */
+const newRun = (plan, opts, written = [], typical = undefined) => {
+  let count = 0;
+  for (const w of written) if (w) count++;
+  return { plan, opts, written, count, typical, sent: [], orders: [], pieces: null, ms: 0, dirty: new Set(), last: null, labels: null };
+};
 
 /** Lay out a run (the typical size fixed once the first FIRST_PIECES pieces are there, then
  *  kept, so a rewrite moves nothing before it). */
@@ -216,53 +237,235 @@ function layoutRun(r, settings) {
   return { doc, order: penOrder(doc, r.plan), settled: settledPieces(r.plan, r.written, fixed, doc), fixed };
 }
 
-const sig = (p, step) => { const n = p.length, m = step * Math.floor(n / (2 * step)); return `${n}:${p[0]},${p[1]},${p[m]},${p[m + 1]},${p[n - step]},${p[n - step + 1]}`; };
-const fingerprint = (page) => JSON.stringify([page.words, page.styles, page.arrows, page.markers, page.frames, page.tables, (page.bands || []).map((b) => [b.color, b.line, b.block, sig(b.points, 2)])]) + page.strokes.map((q) => sig(q, 3)).join(';');
+// A page's fingerprint: two 32-bit hashes, independent of each other, and the count of what
+// went into them: its words, styles, arrows, markers, frames and tables, and of every stroke
+// and band its length and its first, middle and last points.  A page whose fingerprint is
+// the one sent last time came out as before.  It stood in a string of all that, kept for the
+// whole run: 52 MB at 400 000 characters, 5 MB at 40 000.
+const F64 = new Float64Array(1), U32 = new Uint32Array(F64.buffer);
+let h1 = 0, h2 = 0, hn = 0;
+const mix = (x) => {
+  let k = Math.imul(x, 0xCC9E2D51);                 // murmur3
+  k = Math.imul((k << 15) | (k >>> 17), 0x1B873593);
+  h1 ^= k; h1 = (h1 << 13) | (h1 >>> 19); h1 = (Math.imul(h1, 5) + 0xE6546B64) | 0;
+  h2 = (h2 + Math.imul(x, 0x85EBCA77)) | 0;         // xxhash32
+  h2 = Math.imul((h2 << 13) | (h2 >>> 19), 0x9E3779B1);
+  hn++;
+};
+const mixNumber = (v) => {
+  if (v === (v | 0)) { mix(1); mix(v); return; }   // -0 as 0, as JSON writes it
+  F64[0] = v; mix(2); mix(U32[0]); mix(U32[1]);
+};
+const mixString = (t) => {
+  mix(3); mix(t.length);
+  for (let i = 0; i < t.length; i += 2) mix(t.charCodeAt(i) | (t.charCodeAt(i + 1) << 16));
+};
+function mixValue(v) {
+  if (typeof v === 'number') mixNumber(v);
+  else if (typeof v === 'string') mixString(v);
+  else if (typeof v === 'boolean') mix(v ? 4 : 5);
+  else if (v === undefined) mix(6);
+  else if (v === null) mix(7);
+  else if (Array.isArray(v)) { mix(8); mix(v.length); for (let i = 0; i < v.length; i++) mixValue(v[i]); }
+  else if (ArrayBuffer.isView(v)) { mix(9); mix(v.length); for (let i = 0; i < v.length; i++) mixNumber(v[i]); }
+  else if (typeof v === 'object') { const ks = Object.keys(v); mix(10); mix(ks.length); for (const k of ks) { mixString(k); mixValue(v[k]); } }
+  else mixString(String(v));
+}
+const mixSig = (p, step) => {
+  const n = p.length, m = step * Math.floor(n / (2 * step));
+  mix(11); mix(n);
+  if (n) { mixNumber(p[0]); mixNumber(p[1]); mixNumber(p[m]); mixNumber(p[m + 1]); mixNumber(p[n - step]); mixNumber(p[n - step + 1]); }
+};
+function fingerprint(page) {
+  h1 = 0x2F8A61C3; h2 = 0x165667B1; hn = 0;
+  for (const part of [page.words, page.styles, page.arrows, page.markers, page.frames, page.tables]) mixValue(part);
+  for (const b of page.bands || []) { mixValue(b.color); mixValue(b.line); mixValue(b.block); mixSig(b.points, 2); }
+  for (const q of page.strokes) mixSig(q, 3);
+  return [h1 >>> 0, h2 >>> 0, hn];
+}
+const samePrint = (a, b) => !!a && a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+const sameOrder = (a, b) => {
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+const samePiece = (a, b) => {
+  if (a === undefined || b === undefined) return a === b;
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  for (const k of ka) if (!Object.is(a[k], b[k])) return false;
+  return true;
+};
+// what a rich document takes over from its plan as it is: the page has it already
+const FROM_PLAN = ['blocks', 'styles', 'notes'];
 
-/** The worker's answer: the pages that changed since the last answer for this run, the
- *  others as { same: true }; the strokes' buffers to hand over. */
+/** The worker's answer, only what the page does not hold yet: the pages that changed since
+ *  the last answer for this run (the others { same: true }), their orders (the others null),
+ *  doc.pieces from the first entry that changed, the doc without what it takes over from the
+ *  plan; the strokes' and orders' buffers to hand over. */
 function pack(r, { doc, order, settled, fixed }) {
   const transfer = new Set();
   const pages = doc.pages.map((page, k) => {
     const fp = fingerprint(page);
-    if (r.sent[k] === fp) return { same: true };
+    if (samePrint(r.sent[k], fp)) return { same: true };
     r.sent[k] = fp;
     for (const q of page.strokes) if (q.byteOffset === 0 && q.byteLength === q.buffer.byteLength) transfer.add(q.buffer);
     return page;
   });
   r.sent.length = doc.pages.length;
-  for (const o of order) transfer.add(o.buffer);
-  return { msg: { doc: { ...doc, pages: null }, pages, order, settled, fixed, typical: r.typical }, transfer: [...transfer] };
+  const orders = order.map((o, k) => {
+    if (sameOrder(r.orders[k], o)) return null;
+    r.orders[k] = o.slice();
+    transfer.add(o.buffer);
+    return o;
+  });
+  r.orders.length = order.length;
+  const was = r.pieces, now = doc.pieces;
+  let from = 0;
+  if (was) for (const n = Math.min(was.length, now.length); from < n && samePiece(was[from], now[from]);) from++;
+  r.pieces = now;
+  const head = { ...doc, pages: null, pieces: null }, plan = [];
+  for (const k of FROM_PLAN) if (k in doc && doc[k] === r.plan[k]) { head[k] = null; plan.push(k); }
+  return {
+    msg: { doc: head, plan, pieces: { from, tail: now.slice(from), length: now.length }, pages, orders, settled, fixed, typical: r.typical },
+    transfer: [...transfer],
+  };
+}
+
+/** Nothing the layout of run r reads came since its last one, which is then its layout now:
+ *  the same settings and letter size, the first piece missing then still missing, and every
+ *  piece that came meanwhile after it (the layout stops at it) and no number label (a
+ *  numbered list's text column follows all of its labels written).  Pieces coming out of
+ *  order, a third to a half of them in a shuffled text. */
+function unchanged(r, key) {
+  const was = r.last;
+  if (!was || was.key !== key || r.typical === undefined || r.typical !== was.typical || r.written[was.f]) return false;
+  if (!r.labels) {
+    r.labels = new Set();
+    for (const line of r.plan.lines || []) for (const it of line.items || []) if (it.label) r.labels.add(it.piece);
+  }
+  for (const i of r.dirty) if (i <= was.f || r.labels.has(i)) return false;
+  return true;
+}
+
+/** The worker's side of one message of the page (start, piece, drop, layout) on its runs:
+ *  the answer to a layout and the buffers to hand over with it, else null. */
+export function serve(runs, m) {
+  if (m.op === 'start') {
+    const src = m.from !== null && m.from !== undefined ? runs.get(m.from) : null;
+    const written = m.written || (src && m.map ? m.map.map((j) => (j >= 0 ? src.written[j] : undefined)) : []);
+    runs.set(m.id, newRun(m.plan, m.opts, written, m.typical));
+  } else if (m.op === 'piece') {
+    const r = runs.get(m.id);
+    if (r) { if (!r.written[m.i]) r.count++; r.written[m.i] = m.w; r.dirty.add(m.i); }
+  } else if (m.op === 'drop') runs.delete(m.id);
+  else if (m.op === 'layout') {
+    const r = runs.get(m.id);
+    if (!r) return { msg: { id: m.id, seq: m.seq, gone: true }, transfer: [] };
+    const key = JSON.stringify(m.settings);
+    if (unchanged(r, key)) {
+      // what pack would answer for the same layout: every page, order and piece as sent
+      r.dirty.clear();
+      const { head, plan, settled, fixed } = r.last, n = r.pieces.length;
+      return {
+        msg: { id: m.id, seq: m.seq, doc: head, plan, pieces: { from: n, tail: [], length: n }, pages: r.sent.map(() => ({ same: true })), orders: r.orders.map(() => null), settled, fixed, typical: r.typical },
+        transfer: [],
+      };
+    }
+    r.dirty.clear();
+    const res = layoutRun(r, m.settings), { msg, transfer } = pack(r, res);
+    let f = 0;
+    while (f < r.plan.pieces.length && r.written[f]) f++;
+    r.last = { key, typical: r.typical, f, head: msg.doc, plan: msg.plan, settled: msg.settled, fixed: msg.fixed };
+    return { msg: { id: m.id, seq: m.seq, ...msg }, transfer };
+  }
+  return null;
 }
 
 /** The page's side: a worker where module workers run, else the same work here. */
 export function createLayouts() {
-  const runs = new Map();          // id -> the run here too: the fallback, and the kept pieces of an update
-  const last = new Map();          // id -> the pages of the last answer
-  const waiting = new Map();
-  let worker = null, seq = 0;
+  const runs = new Map();          // id -> the run here too: the fallback, the kept pieces of an update, a new worker's start
+  const last = new Map();          // id -> { pages, orders, pieces } of the last answer
+  const waiting = new Map();       // seq -> { resolve, id, settings, timer, at }
+  let worker = null, seq = 0, respawns = 0, gone = false, spawnable = false;
   const local = (id, settings) => layoutRun(runs.get(id), settings);
+  const big = (r) => r.count > BIG_PIECES;
+  const anyBig = () => { for (const r of runs.values()) if (big(r)) return true; return false; };
+  // how long a layout of run r may take (LAYOUT_MS)
+  const deadline = (r) => Math.max(limit('layout', LAYOUT_MS), r ? Math.max(LAYOUT_ROUNDS * r.ms, LAYOUT_PIECE_MS * r.count) : 0);
+  const quit = () => {
+    if (!worker) return;
+    worker.onmessage = worker.onerror = worker.onmessageerror = null;
+    worker.terminate();
+    worker = null;
+  };
+  const answer = (e) => {
+    const m = e.data, w = waiting.get(m.seq), r = runs.get(m.id);
+    if (w) { waiting.delete(m.seq); clearTimeout(w.timer); }
+    if (m.gone || !r) { if (w) w.resolve(null); return; }
+    // what the page holds already: the pages, orders and pieces of the last answer, the plan
+    const prev = last.get(m.id) || { pages: [], orders: [], pieces: [] };
+    const pages = m.pages.map((p, k) => (p.same ? prev.pages[k] : p));
+    const order = m.orders.map((o, k) => o || prev.orders[k]);
+    const { from, tail, length } = m.pieces, pieces = prev.pieces.slice(0, from);
+    pieces.length = from;
+    for (let j = 0; j < tail.length; j++) if (j in tail) pieces[from + j] = tail[j];
+    pieces.length = length;
+    last.set(m.id, { pages, orders: order, pieces });
+    if (m.typical !== undefined) r.typical = m.typical;
+    if (w) r.ms = performance.now() - w.at;
+    const doc = { ...m.doc, pages, pieces };
+    for (const k of m.plan) doc[k] = r.plan[k];
+    if (w) w.resolve({ doc, order, settled: m.settled, fixed: m.fixed });
+  };
+  const post = (s, w) => {
+    w.at = performance.now();
+    w.timer = setTimeout(() => { if (waiting.get(s) === w) fail('keine Antwort beim Layout'); }, deadline(runs.get(w.id)));
+    worker.postMessage({ op: 'layout', id: w.id, seq: s, settings: w.settings });
+  };
+  const open = () => {
+    const wk = new Worker(new URL('./pen.js', import.meta.url), { type: 'module' });
+    wk.onmessage = answer;
+    wk.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); note('Worker', `Layout: ${(e && e.message) || 'Fehler'}`); fail(`Worker-Fehler: ${(e && e.message) || 'startet nicht'}`); };
+    wk.onmessageerror = () => fail('Nachricht nicht lesbar');
+    return wk;
+  };
   const fallback = (why) => {       // no worker (any more): what was asked of it is done here
-    if (worker) { worker.onmessage = worker.onerror = worker.onmessageerror = null; worker.terminate(); worker = null; decide('layout', 'direkt', why); }
+    if (worker) { quit(); decide('layout', 'direkt', why); }
     for (const [s, w] of waiting) { waiting.delete(s); clearTimeout(w.timer); w.resolve(runs.has(w.id) ? local(w.id, w.settings) : null); }
   };
+  // a new worker, given every run again: its plan, the pieces the page holds, its letter size;
+  // what was asked of the one before is asked again
+  const respawn = (why) => {
+    respawns++;
+    quit();
+    try { worker = open(); } catch (e) { worker = null; giveUp(`${why}; startet nicht neu`); return; }
+    decide('layout', 'im Hintergrund', `neu gestartet: ${why}`);
+    for (const [id, r] of runs) worker.postMessage({ op: 'start', id, plan: r.plan, opts: r.opts, from: null, map: null, written: r.written, typical: r.typical });
+    for (const [s, w] of waiting) { clearTimeout(w.timer); post(s, w); }
+  };
+  // no worker for a big document any more: what was asked is answered as layout() would
+  const giveUp = (why) => {
+    quit();
+    gone = true;
+    decide('layout', 'direkt', why);
+    for (const [s, w] of waiting) { waiting.delete(s); clearTimeout(w.timer); w.resolve(direct(w.id, w.settings)); }
+  };
+  // laid out here: a big document only once every piece is written
+  const direct = (id, settings) => {
+    const r = runs.get(id);
+    if (!r) return null;
+    return big(r) && r.count < r.plan.pieces.length ? null : local(id, settings);
+  };
+  const fail = (why) => {
+    if (!worker) return;
+    if (!anyBig()) fallback(why);
+    else if (respawns < RESPAWNS) respawn(why);
+    else giveUp(why);
+  };
   try {
-    worker = new Worker(new URL('./pen.js', import.meta.url), { type: 'module' });
-    worker.onmessage = (e) => {
-      const m = e.data, w = waiting.get(m.seq);
-      if (!w) return;
-      waiting.delete(m.seq);
-      clearTimeout(w.timer);
-      if (m.gone) { w.resolve(null); return; }
-      const prev = last.get(m.id) || [];
-      const pages = m.pages.map((p, k) => (p.same ? prev[k] : p));
-      last.set(m.id, pages);
-      const r = runs.get(m.id);
-      if (r && m.typical !== undefined) r.typical = m.typical;
-      w.resolve({ doc: { ...m.doc, pages }, order: m.order, settled: m.settled, fixed: m.fixed });
-    };
-    worker.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); note('Worker', `Layout: ${(e && e.message) || 'Fehler'}`); fallback(`Worker-Fehler: ${(e && e.message) || 'startet nicht'}`); };
-    worker.onmessageerror = () => fallback('Nachricht nicht lesbar');
+    worker = open();
+    spawnable = true;
     decide('layout', 'im Hintergrund');
   } catch (e) { worker = null; decide('layout', 'direkt', `Worker: ${e && e.name}`); }
   return {
@@ -278,20 +481,27 @@ export function createLayouts() {
     piece(id, i, w) {
       const r = runs.get(id);
       if (!r) return;
+      if (!r.written[i]) r.count++;
       r.written[i] = w;
       if (worker) worker.postMessage({ op: 'piece', id, i, w });
     },
     written: (id) => (runs.get(id) || { written: [] }).written,
     layout(id, settings) {
-      if (!runs.has(id)) return Promise.resolve(null);
-      if (!worker) return Promise.resolve(local(id, settings));
+      const r = runs.get(id);
+      if (!r) return Promise.resolve(null);
+      // laid out here after a fallback, the document has grown big: a worker again
+      if (!worker && !gone && spawnable && big(r)) {
+        if (respawns < RESPAWNS) respawn('groß geworden'); else gone = true;
+      }
+      if (!worker) return Promise.resolve(gone ? direct(id, settings) : local(id, settings));
       return new Promise((resolve) => {
-        const s = ++seq;
-        const timer = setTimeout(() => { if (waiting.has(s)) fallback('keine Antwort beim Layout'); }, limit('layout', LAYOUT_MS));
-        waiting.set(s, { resolve, id, settings, timer });
-        worker.postMessage({ op: 'layout', id, seq: s, settings });
+        const s = ++seq, w = { resolve, id, settings, timer: 0, at: 0 };
+        waiting.set(s, w);
+        post(s, w);
       });
     },
+    /** Tests: how long the worker has for a layout of run id now (ms). */
+    deadline: (id) => (runs.has(id) ? deadline(runs.get(id)) : null),
     drop(id) { runs.delete(id); last.delete(id); if (worker) worker.postMessage({ op: 'drop', id }); },
   };
 }
@@ -300,17 +510,7 @@ export function createLayouts() {
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
   const runs = new Map();
   self.onmessage = (e) => {
-    const m = e.data;
-    if (m.op === 'start') {
-      const src = m.from !== null ? runs.get(m.from) : null;
-      runs.set(m.id, newRun(m.plan, m.opts, src && m.map ? m.map.map((j) => (j >= 0 ? src.written[j] : undefined)) : []));
-    } else if (m.op === 'piece') { const r = runs.get(m.id); if (r) r.written[m.i] = m.w; }
-    else if (m.op === 'drop') runs.delete(m.id);
-    else if (m.op === 'layout') {
-      const r = runs.get(m.id);
-      if (!r) { self.postMessage({ id: m.id, seq: m.seq, gone: true }); return; }
-      const { msg, transfer } = pack(r, layoutRun(r, m.settings));
-      self.postMessage({ id: m.id, seq: m.seq, ...msg }, transfer);
-    }
+    const out = serve(runs, e.data);
+    if (out) self.postMessage(out.msg, out.transfer);
   };
 }

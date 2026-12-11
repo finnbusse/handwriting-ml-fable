@@ -722,12 +722,19 @@ reloaded.
   rewritten word either; "Fortsetzen" follows the pen again.
 - Layout off the main thread (`pen.js: createLayouts`, a module worker; without one the
   same code runs on the page, and so does every layout once the worker fails, sends an
-  unreadable message or leaves a layout unanswered for 15 s: the largest document the
-  field takes, 2 448 pieces on 44 pages, lays out in 80-180 ms in Node): the plan once per run, each piece as it is written; the
+  unreadable message or leaves a layout unanswered past its deadline: 15 s, ten times
+  the run's last answered round or 2 ms a piece, whichever is longest, since a layout
+  costs what the document holds: 40 000 characters with lists, boxes and tables, 2 218
+  pieces, 280-350 ms in Node; 400 000, 22 149 pieces, 1.4-2 s). After a failure, a document
+  of more than 3 000 pieces is not laid out on the page while it is written: a new worker gets the
+  runs again (plan, every piece the page holds, letter size), twice; after that it is
+  laid out on the page only once every piece is written. The plan goes over once per run, each piece as it is written; the
   layout (at most one at a time, again afterwards if pieces came meanwhile) returns the
   document, the pen's order and the settled count; a page that came out as before is
-  not sent again (the page keeps its object, so nothing about it is worked out again),
-  the strokes of the others are handed over. Measured on the five-page document with
+  not sent again (the page keeps its object, so nothing about it is worked out again;
+  the worker keeps two 32-bit hashes of each page sent to tell, not a copy), the strokes
+  of the others are handed over; so are only the orders that changed, `doc.pieces` from
+  its first changed entry, and none of what the page has in its plan. Measured on the five-page document with
   lists, boxes and a table (218 pieces): one layout takes 14-23 ms in Node and 85-90 ms
   on the page with the CPU slowed 4x. Written with one engine at CPU / 4 (a 4-core
   machine shared with other jobs), the app before had 40 tasks over 50 ms (longest
@@ -753,7 +760,9 @@ reloaded.
   meets it. More than 40 % of the page: the whole page. A plain text (no `rich`) draws
   the whole page whenever anything on it went, as before: same pixels, tested against
   the earlier app in two looks. A document is laid out again at most once per frame
-  while pieces arrive, not once per piece; with or without the pen, a plain text, a
+  while pieces arrive, not once per piece, and a round starts no sooner than the last
+  one took after it ended (a long document's rounds no longer keep a core busy beside
+  the engines; the round after the last piece is not held back); with or without the pen, a plain text, a
   document with marks and a table give the same canvas and PDF bytes as the earlier
   app (the document with marks compared drawn whole, tested).
 - Formatierung (`js/generate/format-help.js`): a quiet button under the Seite text field
