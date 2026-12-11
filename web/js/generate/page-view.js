@@ -659,7 +659,7 @@ export function createPageView(deps) {
   }
 
   /** Redraw everything (look, width or theme changed). */
-  function redraw() { P.done.clear(); schedule(); }
+  function redraw() { P.done.clear(); schedule(); pdfFresh(); }
 
   // The writer scrolling by hand lets go of the following, and the view takes it up again once
   // the line being written is back in view and the hand is off the page: whoever scrolls down
@@ -1268,7 +1268,7 @@ export function createPageView(deps) {
   }
 
   // One PDF at a time: it is made page by page (pdf.js), the tool tapped counts the pages,
-  // both tools wait meanwhile, and a second tap gets the same file.  The file is kept for the
+  // both tools wait meanwhile (and a tap then does nothing).  The file is kept for the
   // document, look, text layer and title it was made of, so "Teilen" after "PDF herunterladen"
   // (or the tap after a slow build) does not make it again; a newer document lets it go.
   // Sharing needs the tap's activation, which Chromium keeps for about 5 s: a longer build (a
@@ -1304,11 +1304,19 @@ export function createPageView(deps) {
   }
 
   /** The PDF tools as sync() leaves them: off while nothing can be saved or a PDF is being
-   *  made.  A file kept for another document or look goes, and with it "PDF teilen". */
+   *  made. */
   function pdfTools(canSave) {
+    pdfFresh();
+    el.pdf.disabled = el.share.disabled = !canSave || !!pdfState().build;
+  }
+
+  /** A file kept for another document, look or text layer goes, and "PDF teilen" with any
+   *  file gone (the tap it asks for would make a new one) or while the pages are written anew
+   *  (sync(); redraw(), which a new look calls; the text layer's switch). */
+  function pdfFresh() {
     const st = pdfState(), f = st.file;
-    if (f && (f.doc.deref() !== P.doc || f.kind !== pdfKind())) { st.file = null; shareReady(false); }
-    el.pdf.disabled = el.share.disabled = !canSave || !!st.build;
+    if (f && (f.doc.deref() !== P.doc || f.kind !== pdfKind())) st.file = null;
+    if (st.ready && (!st.file || P.phase === 'writing')) shareReady(false);
   }
 
   /** The PDF of the document shown: the file kept when it is of the same document, look, text
@@ -1336,7 +1344,7 @@ export function createPageView(deps) {
   }
 
   async function downloadPdf() {
-    if (!P.doc || !P.doc.placed || P.phase === 'writing') return;
+    if (!P.doc || !P.doc.placed || P.phase === 'writing' || pdfState().build) return;   // a tap while a PDF is made: nothing more
     try {
       const { blob, name } = await pdfFile(el.pdf);
       const a = document.createElement('a');
@@ -1356,8 +1364,19 @@ export function createPageView(deps) {
     toolSays(el.share, on ? 'PDF teilen' : null);
   }
 
+  /** A file made after the tap's activation ran out: "PDF teilen" shares it at the next tap,
+   *  if it is still the file of what is shown (the document, look or text layer may have
+   *  changed meanwhile, or the pages are being written anew: the next tap makes it anew). */
+  function shareLater(f) {
+    pdfFresh();
+    if (pdfState().file === f && P.phase !== 'writing') {
+      shareReady(true);
+      if (deps.toast) deps.toast('Das PDF ist fertig. Zum Teilen „PDF teilen“ antippen.', 6000);
+    } else if (deps.toast) deps.toast('Die Seite hat sich geändert, während das PDF entstand. Zum Teilen noch einmal „Teilen“ antippen.', 6000);
+  }
+
   async function sharePdf() {
-    if (!P.doc || !P.doc.placed || P.phase === 'writing') return;
+    if (!P.doc || !P.doc.placed || P.phase === 'writing' || pdfState().build) return;   // a tap while a PDF is made: nothing more
     const tapped = performance.now();
     let f;
     try { f = await pdfFile(el.share); } catch (e) { console.error(e); if (deps.toast) deps.toast('Das PDF konnte nicht erstellt werden.'); return; }
@@ -1372,17 +1391,13 @@ export function createPageView(deps) {
     }
     // the tap's activation has run out while the file was made: the next tap shares it
     const ua = navigator.userActivation;
-    if (ua && !ua.isActive) {
-      shareReady(true);
-      if (deps.toast) deps.toast('Das PDF ist fertig. Zum Teilen „PDF teilen“ antippen.', 6000);
-      return;
-    }
+    if (ua && !ua.isActive) { shareLater(f); return; }
     try {
       await navigator.share({ files: [new File([f.blob], f.name, { type: 'application/pdf' })], title: f.title });
     } catch (e) {
       if (e && e.name === 'AbortError') return;        // the share sheet was closed
       // a browser that does not say whether the tap still counts: refused after a long build
-      if (e && e.name === 'NotAllowedError' && !ua && performance.now() - tapped > 1000) { shareReady(true); return; }
+      if (e && e.name === 'NotAllowedError' && !ua && performance.now() - tapped > 1000) { shareLater(f); return; }
       console.error(e);
       if (deps.toast) deps.toast('Teilen hat nicht geklappt. Herunterladen geht immer.');
     }
@@ -1553,7 +1568,7 @@ export function createPageView(deps) {
     el.pdf.addEventListener('click', downloadPdf);
     el.share.addEventListener('click', sharePdf);
     el.redo.addEventListener('click', rewrite);
-    el.textLayer.addEventListener('change', () => { P.settings.textLayer = el.textLayer.checked; save(); });
+    el.textLayer.addEventListener('change', () => { P.settings.textLayer = el.textLayer.checked; save(); pdfFresh(); });
     if (el.unwrap) el.unwrap.addEventListener('change', () => { P.settings.unwrap = el.unwrap.checked; save(); detect(); });
     // A tap is a short press that hardly moves (a scroll with the finger is not a tap); a
     // second finger makes it a pinch, and a finger lifted just after a pinch is no tap either.

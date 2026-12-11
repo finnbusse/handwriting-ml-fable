@@ -181,10 +181,17 @@ async function deflate(bytes) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-/** A turn for everything else that waits (input, drawing, a timer): between two pages. */
+/** A turn for everything else that waits (input, drawing, a timer): between two pages.
+ *  scheduler.yield where there is one; else a message to the page itself, which a tab in the
+ *  background does not hold back as it does a timer (Firefox gives a background timer 1 s at
+ *  least: 400 pages would wait 400 s more).  Node: a timer. */
 const pause = () => new Promise((resolve) => {
   if (typeof scheduler !== 'undefined' && scheduler && typeof scheduler.yield === 'function') scheduler.yield().then(resolve, resolve);
-  else setTimeout(resolve, 0);
+  else if (typeof document !== 'undefined' && typeof MessageChannel === 'function') {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); resolve(); };
+    port2.postMessage(null);
+  } else setTimeout(resolve, 0);
 });
 
 /** PDF date string D:YYYYMMDDHHmmSS+hh'mm' in local time. */

@@ -4,6 +4,8 @@ const { spawnSync } = require('child_process');
 const path = require('path');
 const tests = ['test_capture.cjs', 'test_undo.cjs', 'test_erase.cjs', 'test_erase_edges.cjs', 'test_display.cjs', 'test_qa.cjs', 'test_outbox.cjs', 'test_safety.cjs', 'test_library.cjs', 'test_offline.cjs', 'test_writers.cjs', 'test_screens.cjs', 'test_generate.cjs', ['test_page_mode.cjs', { PAGE_GROUP: '1' }], ['test_page_mode.cjs', { PAGE_GROUP: '2' }], ['test_page_mode.cjs', { PAGE_GROUP: '3' }], 'test_format_help.cjs', 'test_editor.cjs', 'test_kernel.cjs', 'perf_write.cjs', ['test_hardening.cjs', { HARDEN_GROUP: '1' }], ['test_hardening.cjs', { HARDEN_GROUP: '2' }], 'test_models.cjs', 'test_training.cjs'];
 let failed = [];
+// the page mode's PDF tools (download, share); a line of its own, as the list above changes often
+tests.push('test_pdf_share.cjs');
 // an entry is a file, or [file, env] for a file run in parts (each run has 300 s)
 for (const entry of tests) {
   const [t, env] = Array.isArray(entry) ? entry : [entry, null];

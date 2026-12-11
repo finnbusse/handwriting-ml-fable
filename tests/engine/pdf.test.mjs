@@ -203,6 +203,23 @@ const sameContents = (a, b) => a.contents.length === b.contents.length && a.cont
   check(Buffer.from(await new Blob(blobs).arrayBuffer()).equals(Buffer.from(whole)), 'blobs: the Blob of the pieces is the same file');
 }
 {
+  // the turn between pages in a page without scheduler.yield (Safari, Firefox before 142): a
+  // message to itself, never a timer, which a tab in the background holds back (Firefox: 1 s
+  // at least for each); the same file
+  const o = { look: lookOf('fineliner'), title: 'Pause', date: DATE };
+  const whole = await pdfBytes(fake.plain, o);
+  const n = fake.plain.pages.length;
+  const { setTimeout: st, MessageChannel: MC } = globalThis;
+  let timers = 0, messages = 0;
+  globalThis.document = {};                     // a page (no scheduler in Node)
+  globalThis.setTimeout = (...a) => { timers++; return st(...a); };
+  globalThis.MessageChannel = class extends MC { constructor() { super(); messages++; } };
+  let parts;
+  try { parts = await pdfParts(fake.plain, o); } finally { delete globalThis.document; globalThis.setTimeout = st; globalThis.MessageChannel = MC; }
+  check(n >= 2 && messages === n - 1 && timers === 0, `a page without scheduler.yield: a message between pages, no timer (${n} pages, ${messages} messages, ${timers} timers)`);
+  check(Buffer.concat(parts.map((x) => Buffer.from(x))).equals(Buffer.from(whole)), 'a page without scheduler.yield: the same file');
+}
+{
   // render.js: what the PDF converts is not kept (cache false), with the same numbers
   const q = fake.plain.pages[0].strokes[3], xh = fake.plain.geometry.xh;
   const a = docWordXh(q, xh, { cache: false }), b = docWordXh(q, xh, { cache: false });
@@ -242,6 +259,19 @@ const longInfo = { pages: long.doc.pages.length };
   const z = await pdfBytes(d, o);
   const zMs = performance.now() - t0, zGap = stop();
   check(sameZlib ? sha(z) === PINNED['long fineliner z'] : sameContents(inspect(z, '400 000 characters z'), r), `400 000 characters, compressed: the same file (${sha(z)})`);
+  // a page without scheduler.yield: a message to itself between pages, the same turns for others
+  const MC = globalThis.MessageChannel;
+  let messages = 0;
+  globalThis.document = {};
+  globalThis.MessageChannel = class extends MC { constructor() { super(); messages++; } };
+  let mRaw, mMs, mGap;
+  try {
+    stop = turns(); t0 = performance.now();
+    mRaw = await pdfBytes(d, { ...o, compress: false });
+    mMs = performance.now() - t0; mGap = stop();
+  } finally { delete globalThis.document; globalThis.MessageChannel = MC; }
+  check(messages === d.pages.length - 1 && sha(mRaw) === sha(raw), `400 000 characters, a page without scheduler.yield: ${messages} messages, the same file`);
+  check(mGap < Math.max(500, mMs / 5), `400 000 characters, a page without scheduler.yield: a turn for others between pages (longest wait ${Math.round(mGap)} ms of ${Math.round(mMs)} ms)`);
   // the whole-file writer held the event loop for the whole build (1.5-1.7 s here)
   check(rawGap < Math.max(500, rawMs / 5) && zGap < Math.max(500, zMs / 5), `400 000 characters: a turn for others between pages (longest wait ${Math.round(rawGap)} / ${Math.round(zGap)} ms of ${Math.round(rawMs)} / ${Math.round(zMs)} ms)`);
   Object.assign(longInfo, { mb: Math.round(z.length / 1048576), ms: Math.round(zMs), gapMs: Math.round(Math.max(rawGap, zGap)) });

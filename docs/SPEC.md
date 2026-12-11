@@ -473,7 +473,8 @@ geometry is in millimetres, y down, from the top left corner.
   model's folded text) and puts every word on its baseline stretched to its width, with its space widened
   to the next word so text tools read whole lines; it can be switched off.
   The file is made a page at a time (`pdfParts`): a page's content is written, encoded and
-  deflated before the next, the browser gets a turn between pages, and the page objects
+  deflated before the next, the browser gets a turn between pages (`scheduler.yield`, else a
+  message to the page itself: a background tab holds back timers), and the page objects
   are filled in at the end, so the objects keep the numbers and bytes of the whole-file
   writer before it (`pdf.test.mjs` pins the hashes of its files). The ink is converted for
   the file without being kept (`render.js`: `docWordXh` / `penGroups` with `cache: false`).
@@ -771,10 +772,14 @@ reloaded.
   same document object; "Teilen" appears only where the browser can share files.
   One PDF at a time: while it is made, the tool tapped counts the pages ("PDF … 12 / 300",
   phone: "12 / 300") and both tools wait; the file is kept for its document, look, text
-  layer and title, so the other tool or a second tap uses it. Sharing needs the tap's
-  activation (Chromium: about 5 s); when the PDF took longer, "Teilen" becomes "PDF teilen"
-  and shares it at the next tap. Chromium shares at most 50 MB of files (about 100-150
-  pages): a larger PDF is not shared, the note says so and points to the download.
+  layer and title, so the other tool or a later tap uses it. Sharing needs the tap's
+  activation (Chromium: about 5 s); when the PDF took longer (or a browser without
+  `navigator.userActivation` refused the share after more than 1 s), "Teilen" becomes
+  "PDF teilen", with a toast, and shares it at the next tap. Only while the file is the
+  page's: when the document, look or text layer changed while it was made, the toast says
+  so and "Teilen" stays; a later change, or writing, turns "PDF teilen" back. Chromium
+  shares at most 50 MB of files (about 100-150 pages): a larger PDF is not shared, the note
+  says so and points to the download.
 
 ### 2.5.3 Seite: documents with structure (`document.js`, `decor.js`, `pdf.js`)
 

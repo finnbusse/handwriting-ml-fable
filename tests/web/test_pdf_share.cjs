@@ -1,7 +1,9 @@
 // Seite: "PDF herunterladen" and "Teilen" (page-view.js, pdf.js).  The file is made page by
 // page while the tool tapped counts the pages, one file at a time, kept for the other tool;
 // sharing with one tap where the PDF is made quickly, "PDF teilen" for a second tap where it
-// took longer than the tap's activation lasts, and a file too large to share sent to the
+// took longer than the tap's activation lasts (also where the page is not told how long the
+// tap counts), never for a file that is no longer the page's (the page, look or text layer
+// changed while it was made, or after), and a file too large to share sent to the
 // download.  Headless Chromium has no navigator.share: an init script stands in for it and
 // does what Chromium does (it refuses without the tap's activation, or above the share
 // limit), and can slow down the compression of every page (a slow phone).
@@ -24,6 +26,8 @@ if (!fs.existsSync(path.join(L.FIX, 'model.json')) || !fs.existsSync(path.join(L
 // renew the tap's activation (page.waitForFunction polls inside the page and does not).
 const INIT = `(() => {
   window.__share = []; window.__cs = 0; window.__slowPdf = 0; window.__tools = [];
+  // the tap's activation as Chromium keeps it, also where the page is not told (NO_UA)
+  const uaGet = (Object.getOwnPropertyDescriptor(Navigator.prototype, 'userActivation') || {}).get;
   const look = (b) => ({ text: [...b.children].filter((c) => c.tagName === 'SPAN' && getComputedStyle(c).display !== 'none').map((c) => c.textContent).join(' ').trim(), label: b.getAttribute('aria-label'), disabled: b.disabled });
   addEventListener('DOMContentLoaded', () => {
     const share = document.getElementById('pg-share'), pdf = document.getElementById('pg-pdf');
@@ -34,7 +38,7 @@ const INIT = `(() => {
   const max = () => (self.HW_TEST_LIMITS && self.HW_TEST_LIMITS.shareBytes) || 50 * 1024 * 1024;
   navigator.canShare = (d) => !!(d && Array.isArray(d.files));
   navigator.share = async (d) => {
-    const active = navigator.userActivation ? navigator.userActivation.isActive : null;
+    const active = uaGet ? uaGet.call(navigator).isActive : null;
     const f = d.files[0];
     const bytes = new Uint8Array(await f.arrayBuffer());
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).map((v) => v.toString(16).padStart(2, '0')).join('');
@@ -52,6 +56,10 @@ const INIT = `(() => {
     return { writable: cs.writable, readable: cs.readable.pipeThrough(slow) };
   };
 })();`;
+
+// A browser that shares files but does not tell the page whether the tap still counts (Safari
+// 15 to 16.3): no navigator.userActivation; the share is refused all the same once it ran out.
+const NO_UA = `${INIT}\nObject.defineProperty(Navigator.prototype, 'userActivation', { get: () => undefined, configurable: true });`;
 
 // Two pages from a handful of pieces: a letter with a page break ({seite}).
 const LETTER = 'Liebe Anna,\nvielen Dank für die Blumen.\n{seite}\nViele Grüße\nBen';
@@ -76,6 +84,16 @@ const quietly = async (page, n) => {
   return page.evaluate(() => window.__tools.splice(0));
 };
 const made = (page) => page.evaluate(() => window.__cs);
+/** Waits, without a user gesture, until the toast says re. */
+const toastSays = (page, re, timeout = 40000) => page.waitForFunction((src) => new RegExp(src).test(document.getElementById('toast').textContent), re.source, { timeout, polling: 100 }).catch(() => {});
+/** "Text durchsuchbar" (Stil, Erweitert) switched. */
+const textLayer = async (page) => {
+  await openStyle(page);
+  if (!(await page.isVisible('#gen-more'))) await page.click('#gen-more-btn');
+  await page.click('label:has(#pg-textlayer)');
+  await page.waitForTimeout(150);
+  await page.click('#gen-style-btn');
+};
 
 async function share(browser, server) {
   const hf = await L.modelRepo();
@@ -147,6 +165,19 @@ async function share(browser, server) {
   L.check('double tap: one file made and saved', downloads.length === before + 1 && (await made(page)) - cs === pages, JSON.stringify([downloads.length - before, (await made(page)) - cs]));
   t = await tool(page, 'pg-pdf');
   L.check('double tap: the tool shows its own words again, on', /PDF herunterladen/.test(t.text) && !t.disabled && !t.label, JSON.stringify(t));
+  // a tap that reaches a tool while the file is made (by a path that does not turn the tools
+  // off first: here they are turned on by hand) does nothing more: one file, saved once
+  await pick(page, 'pen', 'fineliner');
+  cs = await made(page);
+  const before2 = downloads.length, n2 = (await shared(page)).length;
+  await page.click('#pg-pdf');
+  const wereOff = await page.evaluate(() => ['pg-pdf', 'pg-share'].map((id) => { const b = document.getElementById(id), off = b.disabled; b.disabled = false; b.click(); return off; }));
+  await L.until(async () => downloads.length > before2, 30000, 50).catch(() => {});
+  await page.waitForTimeout(2500);
+  L.check('a tap while the file is made: one file, saved once, nothing shared', wereOff.every(Boolean) && downloads.length === before2 + 1 && (await made(page)) - cs === pages && (await shared(page)).length === n2,
+    JSON.stringify([wereOff, downloads.length - before2, (await made(page)) - cs, (await shared(page)).length - n2]));
+  t = await tool(page, 'pg-pdf');
+  L.check('a tap while the file is made: both tools as before afterwards, on', /PDF herunterladen/.test(t.text) && !t.disabled && (await tool(page, 'pg-share')).label === 'Teilen' && !(await tool(page, 'pg-share')).disabled, JSON.stringify(t));
 
   // ---- too large to share: said plainly, the download offered ----
   await page.evaluate(() => { window.__slowPdf = 0; self.HW_TEST_LIMITS = { shareBytes: 2000 }; });
@@ -159,6 +190,47 @@ async function share(browser, server) {
   t = await tool(page, 'pg-share');
   L.check('too large: "Teilen" stays as it was, both tools on', t.label === 'Teilen' && !t.disabled && !(await tool(page, 'pg-pdf')).disabled, JSON.stringify(t));
   await page.evaluate(() => { self.HW_TEST_LIMITS = {}; });
+
+  // ---- the look changes while a slow file is made: the file is not the page's when it is
+  // done, so no "PDF teilen" (its tap would make the file anew); the toast says so ----
+  await pick(page, 'pen', 'fueller');
+  await page.evaluate(() => { window.__slowPdf = 4000; window.__tools = []; });
+  let k = (await shared(page)).length;
+  cs = await made(page);
+  await page.click('#pg-share');
+  await pick(page, 'pen', 'bleistift');            // while the file is made
+  await toastSays(page, /geändert/);
+  let log = await page.evaluate(() => window.__tools.splice(0));
+  t = await tool(page, 'pg-share');
+  L.check('changed meanwhile: the file made, nothing shared', (await made(page)) - cs === pages && (await shared(page)).length === k, JSON.stringify([(await made(page)) - cs, (await shared(page)).slice(k)]));
+  L.check('changed meanwhile: "Teilen" stays, on, and "PDF teilen" never showed', t.label === 'Teilen' && t.text === 'Teilen' && !t.disabled && !log.some((x) => /PDF teilen/.test(x.share.text)), JSON.stringify([t, log.slice(-3)]));
+  L.check('changed meanwhile: the toast says the page changed', /Die Seite hat sich geändert/.test(await page.textContent('#toast')) && !/PDF teilen/.test(await page.textContent('#toast')), await page.textContent('#toast'));
+  await page.evaluate(() => { window.__slowPdf = 0; });
+  cs = await made(page);
+  await page.click('#pg-share');
+  await L.until(async () => (await shared(page)).length > k, 15000, 50).catch(() => {});
+  let s3 = await shared(page);
+  L.check('changed meanwhile: the next tap makes the file of the page and shares it', s3.length === k + 1 && s3[k].active === true && (await made(page)) - cs === pages, JSON.stringify([s3.slice(k), (await made(page)) - cs]));
+
+  // ---- "PDF teilen" stands, then the look changes: the file kept goes, "Teilen" again ----
+  for (const [what, change] of [['a new look', () => pick(page, 'pen', 'fineliner')], ['the text layer switched', () => textLayer(page)]]) {
+    if (what === 'a new look') await pick(page, 'pen', 'fueller'); else await textLayer(page);   // a file not made yet
+    await page.evaluate(() => { window.__slowPdf = 3500; window.__tools = []; });
+    k = (await shared(page)).length;
+    await page.click('#pg-share');
+    await quietly(page, k);
+    t = await tool(page, 'pg-share');
+    L.check(`${what}: "PDF teilen" after a slow file`, t.label === 'PDF teilen' && (await shared(page)).length === k, JSON.stringify(t));
+    await change();
+    t = await tool(page, 'pg-share');
+    L.check(`${what}: "Teilen" again, on (the file kept is not of the page)`, t.label === 'Teilen' && t.text === 'Teilen' && !t.disabled, JSON.stringify(t));
+    await page.evaluate(() => { window.__slowPdf = 0; });
+    cs = await made(page);
+    await page.click('#pg-share');
+    await L.until(async () => (await shared(page)).length > k, 15000, 50).catch(() => {});
+    s3 = await shared(page);
+    L.check(`${what}: the tap makes the file anew and shares it`, s3.length === k + 1 && s3[k].active === true && (await made(page)) - cs === pages, JSON.stringify([s3.slice(k), (await made(page)) - cs]));
+  }
 
   L.check('no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
   await ctx.close();
@@ -189,12 +261,41 @@ async function phone(browser, server) {
   await ctx.close();
 }
 
+/** A browser that does not tell the page whether the tap still counts: a share refused after a
+ *  slow file turns "Teilen" into "PDF teilen" all the same, with the toast. */
+async function noActivation(browser, server) {
+  const hf = await L.modelRepo();
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init: NO_UA });
+  await ready(page);
+  L.check('no activation: navigator.userActivation is not there', await page.evaluate(() => navigator.userActivation === undefined));
+  await page.click('.gen-modes [data-mode="seite"]');
+  await page.fill('#pg-text', LETTER);
+  await page.click('#pg-write');
+  await idle(page);
+  await page.evaluate(() => { window.__slowPdf = 3500; window.__tools = []; });
+  await page.click('#pg-share');
+  await quietly(page, 1);                         // the share refused is the first one
+  let s = await shared(page), t = await tool(page, 'pg-share');
+  L.check('no activation: the share after a slow file is refused', s.length === 1 && s[0].active === false, JSON.stringify(s));
+  L.check('no activation: "PDF teilen" ready for the next tap, on', t.label === 'PDF teilen' && t.text === 'PDF teilen' && !t.disabled, JSON.stringify(t));
+  L.check('no activation: the toast says to tap again', /PDF teilen/.test(await page.textContent('#toast')), await page.textContent('#toast'));
+  const cs = await made(page);
+  await page.click('#pg-share');
+  await L.until(async () => (await shared(page)).length === 2, 10000, 50).catch(() => {});
+  s = await shared(page);
+  L.check('no activation: the next tap shares the file made, at once', s.length === 2 && s[1].active === true && s[1].hash === s[0].hash && (await made(page)) === cs, JSON.stringify(s));
+  t = await tool(page, 'pg-share');
+  L.check('no activation: "Teilen" again after sharing', t.label === 'Teilen' && !t.disabled, JSON.stringify(t));
+  L.check('no activation: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
+  await ctx.close();
+}
+
 (async () => {
   const server = await L.start();
   const browser = await L.launch();
   try {
     const only = (process.env.PDF_ONLY || '').split(',').filter(Boolean);
-    for (const part of [share, phone]) {
+    for (const part of [share, phone, noActivation]) {
       if (only.length && !only.includes(part.name)) continue;
       const t = Date.now();
       try { await part(browser, server); } catch (e) { console.error(e); L.check(`${part.name} ran without exception`, false, String(e)); }
