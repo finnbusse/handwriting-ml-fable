@@ -591,15 +591,16 @@ body[data-route="schreiben"] { height: 100dvh; overflow: hidden; }
 .gen-modes { flex: none; display: flex; margin: 0 0 2px -10px; }
 .gen-modes .gen-choice { font-weight: 500; }
 .pg-stage {
-  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
-  margin: 0 -12px; padding: 4px 12px 18px;
+  position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  margin: 0 -12px; padding: 4px 12px 18px; touch-action: pan-x pan-y;   /* two fingers zoom the pages (page-view.js), not the app */
 }
-.pg-pages { position: relative; display: grid; gap: 20px; --pg-hint: #8B93A0; }
+/* --pg-zoom: the pages' zoom (page-view.js); wider than the view they scroll sideways too */
+.pg-pages { position: relative; display: grid; gap: 20px; width: calc(100% * var(--pg-zoom, 1)); margin-inline: auto; transform-origin: 0 0; --pg-hint: #8B93A0; }
 .pg-pages[data-scheme="light_on_dark"] { --pg-hint: var(--paper-dark-muted); }
 .pg-page {
   position: relative; aspect-ratio: 210 / 297; background: var(--paper-light-bg); border-radius: 3px;
   box-shadow: 0 0 0 1px var(--gen-paper-edge), 0 1px 2px rgba(20, 26, 38, .06), 0 14px 30px -14px rgba(20, 26, 38, .22);
-  touch-action: pan-y; cursor: pointer;
+  touch-action: pan-x pan-y; cursor: pointer;
 }
 .pg-pages[data-scheme="light_on_dark"] .pg-page { background: var(--paper-dark-bg); box-shadow: 0 0 0 1px rgba(255, 255, 255, .06), 0 14px 30px -14px rgba(20, 26, 38, .3); }
 .pg-page canvas { display: block; width: 100%; height: 100%; border-radius: inherit; }
@@ -620,6 +621,33 @@ body[data-route="schreiben"] { height: 100dvh; overflow: hidden; }
 .pg-redo:not(:disabled):hover { background: var(--accent-soft); }
 .pg-redo:disabled { color: var(--muted); cursor: default; }
 .pg-redo:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: -3px; }
+/* Over the pages at the lower edge of the view, wherever it is scrolled to (sticky, no height
+   of its own): the round arrow back to the pen while it writes out of view, as a chat jumps
+   back to its newest line; the zoom with its reset where the pages are zoomed. */
+.pg-float { position: sticky; left: 12px; bottom: 0; height: 0; z-index: 3; pointer-events: none; }   /* under Stil (4) */
+.pg-live, .pg-zoom {
+  position: absolute; bottom: 10px; pointer-events: auto; appearance: none; border: 0; background: none; padding: 0;
+  font: inherit; color: var(--ink); cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  display: grid; place-items: center; height: 48px;
+}
+.pg-live { left: 50%; width: 48px; margin-left: -24px; }
+.pg-zoom { right: 6px; min-width: 48px; }
+.pg-live > span, .pg-zoom > span {
+  display: grid; place-items: center; height: 36px; border-radius: 18px;
+  background: var(--sheet); border: 1px solid var(--line); box-shadow: 0 6px 18px rgba(20, 26, 38, .18);
+  transition: background-color .15s, transform .15s;
+}
+.pg-live > span { width: 36px; }
+.pg-live .ic { width: 18px; height: 18px; stroke-width: 2; transition: transform .2s; }
+.pg-live[data-dir="up"] .ic { transform: rotate(180deg); }
+.pg-zoom > span { padding: 0 12px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pg-live:hover > span, .pg-zoom:hover > span { background: var(--accent-soft); }
+.pg-live:active > span, .pg-zoom:active > span { transform: scale(.94); }
+.pg-live:focus-visible, .pg-zoom:focus-visible { outline: none; }
+.pg-live:focus-visible > span, .pg-zoom:focus-visible > span { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
+.pg-live:not([hidden]) > span { animation: pg-live-in .18s ease-out; }
+@keyframes pg-live-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .pg-live:not([hidden]) > span { animation: none; } }
 .gen-busy .pbar { flex: none; width: 72px; margin: 0; }
 .gen-dock { grid-template-columns: minmax(0, 1fr); }      /* a long status line never widens the column */
 #pg-busy-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -738,7 +766,7 @@ body[data-route="schreiben"] { height: 100dvh; overflow: hidden; }
   .gen[data-mode="seite"][data-kb] > .gen-modes { display: none; }
   .gen[data-mode="seite"] > .gen-stage, .gen[data-mode="seite"] > .pg-stage { grid-column: doc; grid-row: 2 / 6; }
   .gen[data-mode="seite"]:has(> .gen-dock[hidden]) > .gen-stage { grid-column: 1 / -1; }
-  .gen[data-mode="seite"] .pg-pages { max-width: var(--gen-column); margin: 0 auto; }
+  .gen[data-mode="seite"] .pg-pages { max-width: calc(var(--gen-column) * var(--pg-zoom, 1)); margin: 0 auto; }
   .gen[data-mode="seite"] > .gen-dock:not([hidden]), .gen[data-mode="seite"] > .gen-dock > .pg-composer { display: contents; }
 
   .gen[data-mode="seite"] .gen-dock #pg-text {

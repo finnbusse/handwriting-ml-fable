@@ -67,6 +67,7 @@ export function createPageView(deps) {
     busy: $('pg-busy'), busyText: $('pg-busy-text'), info: $('pg-info'), bar: $('pg-bar'), fill: $('pg-fill'),
     pdf: $('pg-pdf'), share: $('pg-share'), note: $('pg-note'), chars: $('pg-chars'),
     textLayer: $('pg-textlayer'), detected: $('pg-detected'), unwrap: $('pg-unwrap'), animate: $('pg-animate'), now: $('pg-now'),
+    live: $('pg-live'), zoom: $('pg-zoom'), zoomText: $('pg-zoom-text'),
   };
   const P = {
     settings: { ...PAGE_DEFAULTS },
@@ -82,6 +83,7 @@ export function createPageView(deps) {
     message: '', notes: [],   // the note line: a message, and what the marks of the text written could not do
   };
   let token = 0, runs = 0;
+  let down = null;             // a press on a page that may be a tap (init)
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   // The paint worker lost (paint-worker.js): every page gets its fresh canvas and is drawn
   // again whole, with what the pen has written so far.
@@ -619,47 +621,202 @@ export function createPageView(deps) {
   // The writer scrolling by hand lets go of the following, and the view takes it up again once
   // the line being written is back in view and the hand is off the page: whoever scrolls down
   // to where the pen is, or waits for it at the end of the page, is carried along from there.
+  // Meanwhile a round arrow at the lower edge of the view leads back to the pen (as a chat
+  // leads back to its newest line), pointing up where the pen is above the view.
   // Listened for only while a run is written, so that scrolling finished pages runs no script.
   const HAND = ['wheel', 'touchstart', 'touchmove', 'touchend', 'touchcancel', 'scroll'];
   const HAND_REST = 250;       // ms without a scroll event: a fling has come to rest
   const hand = { down: false, at: 0, seen: 0 };      // a finger is on the page; the last scroll by hand; the last look
   function onHand(e) {
-    if (e.type === 'scroll') { if (!P.follow) hand.at = performance.now(); return; }
+    if (e.type === 'scroll') { if (!P.follow) { hand.at = performance.now(); liveSoon(); } return; }
     hand.at = performance.now();
     if (e.type !== 'wheel') hand.down = e.touches.length > 0;
     if (e.type === 'wheel' || e.type === 'touchmove') P.follow = false;
   }
-  function unfollow() { P.follow = false; P.watching = false; for (const t of HAND) el.stage.removeEventListener(t, onHand); }
+  function unfollow() { P.follow = false; P.watching = false; for (const t of HAND) el.stage.removeEventListener(t, onHand); live(); }
   function followOn() {
     P.follow = true; hand.down = false;
     if (!P.watching) { P.watching = true; for (const t of HAND) el.stage.addEventListener(t, onHand, { passive: true }); }
+    live();
   }
 
+  /** Where the pen is: the page and the box (mm) of the stroke on its way, or of the last word
+   *  written without the pen; null where there is none. */
+  function penSpot(cur, o) {
+    if (cur) {
+      const b = itemsOf(P.doc.pages[cur.e.p], o).list[cur.e.k].box, s = o.pw / PAGE.width;
+      return { p: cur.e.p, box: [b[0] / s, b[1] / s, b[2] / s, b[3] / s], cur: true };
+    }
+    if (P.phase === 'writing' && !engaged(penOf())) {
+      const p = P.doc.pages.length - 1, page = P.doc.pages[p], last = page && page.words[page.words.length - 1];
+      return last ? { p, box: [last.box[0], last.box[1], last.box[2], last.baseline], cur: false } : null;
+    }
+    return null;
+  }
+  /** A spot in the stage's scrolled content (CSS px): y its lower edge, x0 x1 its sides. */
+  function spotPx(spot) {
+    const f = spot && P.frames[spot.p];
+    if (!f) return null;
+    const k = cssPerMm(), x = el.pages.offsetLeft + f.wrap.offsetLeft, y = el.pages.offsetTop + f.wrap.offsetTop;
+    return { y: y + spot.box[3] * k, x0: x + spot.box[0] * k, x1: x + spot.box[2] * k };
+  }
+  const inView = (q) => {
+    const st = el.stage;
+    return q.y >= st.scrollTop && q.y <= st.scrollTop + st.clientHeight && q.x1 >= st.scrollLeft && q.x0 <= st.scrollLeft + st.clientWidth;
+  };
+  /** Something is written live (the engines, or the pen after them), and the view follows it
+   *  or waits to: the arrow back to the pen is shown while the view has let go of the pen and
+   *  the pen is out of it. */
+  const live = () => {
+    const q = P.watching && !P.follow && !paused() && P.visible ? spotPx(P.spot) : null;
+    const show = !!q && !inView(q) && !gest;
+    if (show) el.live.dataset.dir = q.y < el.stage.scrollTop ? 'up' : 'down';
+    if (el.live.hidden === show) el.live.hidden = !show;
+  };
+  let liveRaf = 0;
+  const liveSoon = () => { if (!liveRaf) liveRaf = requestAnimationFrame(() => { liveRaf = 0; live(); }); };
+
   /** Keep the line being written in view while writing (with the pen: the pen's line, also
-   *  when it is above the view, as after an update), until the writer scrolls. */
-  function follow(cur, o) {
+   *  when it is above the view, as after an update; on zoomed pages also its side), until the
+   *  writer scrolls.  jump: the arrow was tapped, the view goes to the pen whatever it shows. */
+  function follow(cur, o, jump = false) {
     if (!(P.follow || P.watching) || !P.doc || !P.doc.pages.length) return;
-    if (paused()) return;        // paused, nothing moves by itself, a word rewritten by a tap neither
-    let pi, mm;
-    if (cur) { pi = cur.e.p; mm = itemsOf(P.doc.pages[pi], o).list[cur.e.k].box[3] / (o.pw / PAGE.width); }
-    else if (P.phase === 'writing' && !engaged(penOf())) {
-      pi = P.doc.pages.length - 1;
-      const page = P.doc.pages[pi], last = page.words[page.words.length - 1];
-      if (!last) return;
-      mm = last.baseline;
-    } else return;
-    const f = P.frames[pi];
-    if (!f) return;
-    const y = f.wrap.offsetTop + mm * cssPerMm();
-    const room = 3 * P.doc.geometry.pitch * cssPerMm();
-    const top = el.stage.scrollTop, bottom = top + el.stage.clientHeight;
+    if (paused()) { live(); return; }        // paused, nothing moves by itself, a word rewritten by a tap neither
+    const spot = penSpot(cur, o);
+    if (spot) P.spot = spot;
+    const q = spotPx(spot || (jump ? P.spot : null));
+    if (!q) { live(); return; }
+    const st = el.stage, top = st.scrollTop, bottom = top + st.clientHeight, left = st.scrollLeft, right = left + st.clientWidth;
     if (!P.follow) {
-      if (hand.down || performance.now() - hand.at < HAND_REST || y < top || y > bottom) return;
+      if (!jump && (hand.down || performance.now() - hand.at < HAND_REST || !inView(q))) { live(); return; }
       P.follow = true;
     }
-    const behavior = reduced.matches ? 'auto' : 'smooth';
-    if (y + room > bottom) el.stage.scrollTo({ top: y + room - el.stage.clientHeight, behavior });
-    else if (cur && y - room < top) el.stage.scrollTo({ top: Math.max(0, y - room), behavior });
+    live();
+    const k = cssPerMm(), room = 3 * P.doc.geometry.pitch * k, side = P.doc.geometry.pitch * k;
+    let toTop = top, toLeft = left;
+    if (q.y + room > bottom) toTop = q.y + room - st.clientHeight;
+    else if ((jump || spot.cur) && q.y - room < top) toTop = Math.max(0, q.y - room);
+    // zoomed: the stroke's side into view too (a new line brings the view back to its start)
+    if (st.scrollWidth > st.clientWidth + 1) {
+      if (q.x0 - side < left) toLeft = Math.max(0, q.x0 - side);
+      else if (q.x1 + side > right) toLeft = Math.min(q.x0 - side, q.x1 + side - st.clientWidth);
+    }
+    if (Math.abs(toTop - top) >= 1 || Math.abs(toLeft - left) >= 1) st.scrollTo({ top: toTop, left: toLeft, behavior: reduced.matches ? 'auto' : 'smooth' });
+  }
+
+  /** The arrow: the view goes to the pen and follows it again. */
+  function jumpToPen() {
+    hand.down = false; hand.at = 0;
+    P.follow = true;
+    const o = P.doc && drawing(P.doc);
+    if (o) follow(P.cur, o, true);
+    live();
+  }
+
+  // ---------- zoom ----------
+  //
+  // Two fingers on the pages zoom them (and move them with the fingers); a trackpad's pinch
+  // or Ctrl + wheel does the same with a mouse.  While the gesture lasts the pages are only
+  // scaled on the screen (a CSS transform: nothing is drawn); when it ends the pages take the
+  // new width (--pg-zoom), the point under the fingers stays where it is, and the pages are
+  // drawn anew, sharp, at the new size (the ResizeObserver: redraw).  Wider than the view the
+  // pages scroll sideways too, and the view following the pen keeps its side in view as well.
+  const ZOOM_MIN = 0.5, ZOOM_MAX = 4, ZOOM_SNAP = 0.06;  // near 100 %: 100 %
+  const WHEEL_REST = 180;      // ms without a zooming wheel event: the zoom is done
+  const TAP_AFTER = 350;       // ms after a pinch in which a lifted finger is no tap
+  let zoom = 1, gest = null, wheelTimer = 0, noTapUntil = 0;
+  const clampZoom = (z) => { const c = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)); return Math.abs(c - 1) < ZOOM_SNAP ? 1 : c; };
+  function setZoom(z) {
+    zoom = z;
+    el.pages.style.setProperty('--pg-zoom', String(z));
+    el.zoomText.textContent = `${Math.round(z * 100)} %`;
+    el.zoom.hidden = z === 1;
+  }
+  /** A gesture starts with its centre at (x, y) (viewport px); by: 'touch', 'gesture', 'wheel'. */
+  function gestureStart(x, y, by) {
+    const r = el.pages.getBoundingClientRect();
+    gest = { by, x, y, s: 1, dx: 0, dy: 0 };
+    down = null;
+    el.pages.style.transformOrigin = `${x - r.left}px ${y - r.top}px`;
+    el.pages.style.willChange = 'transform';
+    live();
+  }
+  /** s: the scale since the start; (x, y): the centre now. */
+  function gestureMove(s, x, y) {
+    if (!gest) return;
+    gest.s = clampZoom(zoom * s) / zoom;
+    if (!(gest.s > 0)) gest.s = 1;
+    gest.dx = x - gest.x; gest.dy = y - gest.y;
+    el.pages.style.transform = `translate(${gest.dx}px, ${gest.dy}px) scale(${gest.s})`;
+  }
+  /** The gesture ends: the pages take the zoom, the point under its centre stays put. */
+  function gestureEnd() {
+    const g = gest;
+    if (!g) return;
+    gest = null;
+    clearTimeout(wheelTimer);
+    noTapUntil = performance.now() + TAP_AFTER;
+    const x = g.x + g.dx, y = g.y + g.dy;
+    // the page under the centre (or the nearest), and where on it the centre is
+    let best = null;
+    for (const f of P.frames) {
+      const r = f.wrap.getBoundingClientRect();
+      const d = Math.max(0, r.top - y, y - r.bottom);
+      if (!best || d < best.d) best = { f, d, u: (x - r.left) / r.width, v: (y - r.top) / r.height };
+    }
+    el.pages.style.transform = ''; el.pages.style.transformOrigin = ''; el.pages.style.willChange = '';
+    const z = clampZoom(zoom * g.s);
+    if (z !== zoom) setZoom(z);
+    if (best) {
+      const r = best.f.wrap.getBoundingClientRect();
+      el.stage.scrollLeft += r.left + best.u * r.width - x;
+      el.stage.scrollTop += r.top + best.v * r.height - y;
+    }
+    if (P.watching) hand.at = performance.now();     // the view rests where it was put before it follows again
+    live();
+  }
+  /** Back to 100 %, about the middle of the view (the zoom's button). */
+  function resetZoom() {
+    const r = el.stage.getBoundingClientRect();
+    gestureStart(r.left + r.width / 2, r.top + r.height / 2, 'button');
+    gest.s = 1 / zoom;
+    gestureEnd();
+  }
+  const dist = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1;
+  const mid = (a, b) => [(a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2];
+  let pinch0 = 0;
+  function onPinchStart(e) {
+    if (e.touches.length !== 2 || (gest && gest.by !== 'gesture')) return;
+    const [a, b] = e.touches;
+    if (gest) gest.by = 'touch';                          // Safari's gesture came first: the fingers lead
+    else gestureStart(...mid(a, b), 'touch');
+    pinch0 = dist(a, b) / gest.s;
+    P.follow = false;
+  }
+  function onPinchMove(e) {
+    if (!gest || gest.by !== 'touch' || e.touches.length < 2) return;
+    if (e.cancelable) e.preventDefault();               // the browser neither pans nor zooms meanwhile
+    const [a, b] = e.touches;
+    gestureMove(dist(a, b) / pinch0, ...mid(a, b));
+  }
+  function onPinchEnd(e) { if (gest && gest.by === 'touch' && e.touches.length < 2) gestureEnd(); }
+  function onWheelZoom(e) {
+    if (!e.ctrlKey) return;                             // a trackpad's pinch comes as Ctrl + wheel
+    e.preventDefault();                                 // not the browser's zoom of the whole app
+    if (gest && gest.by !== 'wheel') return;
+    if (!gest) gestureStart(e.clientX, e.clientY, 'wheel');
+    const step = e.deltaMode === 1 ? 0.05 : e.deltaMode === 2 ? 1 : 0.01;
+    gestureMove(gest.s * Math.exp(-e.deltaY * step), gest.x, gest.y);
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(gestureEnd, WHEEL_REST);
+  }
+  // Safari: its own pinch (a trackpad on a Mac; on an iPad beside the touches) zooms the pages,
+  // never the whole app
+  function onGesture(e) {
+    e.preventDefault();
+    if (e.type === 'gesturestart') { if (!gest) gestureStart(e.clientX, e.clientY, 'gesture'); return; }
+    if (!gest || gest.by !== 'gesture') return;
+    if (e.type === 'gesturechange') gestureMove(e.scale, e.clientX, e.clientY); else gestureEnd();
   }
 
   // ---------- tap to rewrite ----------
@@ -832,6 +989,7 @@ export function createPageView(deps) {
       pen: penState(on, kept ? Uint8Array.from(map, (j) => (j >= 0 ? 1 : 0)) : null),
     };
     const r = P.run;
+    P.spot = null;
     P.phase = 'writing'; followOn();
     sync();
     // the rest in a task of its own: the parse and the plan of a five-page document take
@@ -1036,6 +1194,7 @@ export function createPageView(deps) {
     el.info.hidden = !info;
     if (deps.onStatus) deps.onStatus(writing || !!info);
     placePick();
+    live();
   }
 
   // ---------- PDF ----------
@@ -1168,18 +1327,27 @@ export function createPageView(deps) {
     el.redo.addEventListener('click', rewrite);
     el.textLayer.addEventListener('change', () => { P.settings.textLayer = el.textLayer.checked; save(); });
     if (el.unwrap) el.unwrap.addEventListener('change', () => { P.settings.unwrap = el.unwrap.checked; save(); detect(); });
-    // A tap is a short press that hardly moves (a scroll with the finger is not a tap).
-    let down = null;
+    // A tap is a short press that hardly moves (a scroll with the finger is not a tap); a
+    // second finger makes it a pinch, and a finger lifted just after a pinch is no tap either.
     el.pages.addEventListener('pointerdown', (e) => {
       const f = P.frames.find((x) => x.wrap.contains(e.target));
-      down = f && e.isPrimary ? { f, x: e.clientX, y: e.clientY } : null;
+      down = f && e.isPrimary && !gest && performance.now() > noTapUntil ? { f, x: e.clientX, y: e.clientY } : null;
     });
     el.pages.addEventListener('pointerup', (e) => {
-      if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > TAP_MOVE) { down = null; return; }
+      if (!down || gest || performance.now() < noTapUntil || Math.hypot(e.clientX - down.x, e.clientY - down.y) > TAP_MOVE) { down = null; return; }
       const f = down.f; down = null;
       onTap(e, f);
     });
     el.pages.addEventListener('pointercancel', () => { down = null; });
+    // zoom: two fingers, a trackpad's pinch, Ctrl + wheel; the arrow back to the pen
+    el.stage.addEventListener('touchstart', onPinchStart, { passive: true });
+    el.stage.addEventListener('touchmove', onPinchMove, { passive: false });
+    el.stage.addEventListener('touchend', onPinchEnd, { passive: true });
+    el.stage.addEventListener('touchcancel', onPinchEnd, { passive: true });
+    el.stage.addEventListener('wheel', onWheelZoom, { passive: false });
+    for (const t of ['gesturestart', 'gesturechange', 'gestureend']) el.stage.addEventListener(t, onGesture, { passive: false });
+    el.zoom.addEventListener('click', resetZoom);
+    el.live.addEventListener('click', jumpToPen);
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && P.pick && P.active) choose(null); });
     let lastW = 0;
     new ResizeObserver(() => { const w = cssW = el.pages.clientWidth; if (w !== lastW) { lastW = w; redraw(); } }).observe(el.pages);
@@ -1225,7 +1393,7 @@ export function createPageView(deps) {
         phase: running && P.phase === 'idle' ? 'starting' : P.phase, rewriting: [...P.rewriting], pick: P.pick ? P.pick.piece : null,
         seed: r ? r.seed : null, total: r ? r.plan.pieces.length : 0, done: r ? r.done : 0, workers: r ? r.workers : 0, ms: r ? r.ms : null, retried: r ? r.retried || 0 : 0,
         versions: r ? r.plan.pieces.map((_, i) => r.version[i] || 0) : [], settings: { ...P.settings }, pieces: r ? r.plan.pieces.map((p) => p.text) : [],
-        pages: d ? d.pages.length : 0, placed: d ? d.placed : 0,
+        pages: d ? d.pages.length : 0, placed: d ? d.placed : 0, zoom, zooming: !!gest,
         words: d ? d.pages.flatMap((p, pi) => p.words.map((w) => ({ page: pi, text: w.text, piece: w.piece, line: w.line, x: w.x, baseline: w.baseline, box: w.box, ...(d.rich ? { block: w.block, frame: w.frame, size: w.size, style: w.style, strokes: w.strokes } : {}) }))) : [],
         ink: r ? r.written.map((w) => (w ? w.words.map((x) => Array.from(x.points.slice(0, 12)).map((v) => Math.round(v * 1000))) : null)) : [],
         drawn: P.frames.map((f) => !!f.key),
@@ -1240,7 +1408,7 @@ export function createPageView(deps) {
             order: d && pen && drawing(d) ? buildG(drawing(d)).map((e) => [e.p, e.i, e.owner, e.need, shownBy(pen, e) ? 1 : 0, e.key]) : [],
             showing: P.view === r, follow: P.follow, asked: r ? r.asked : 0, kept: r ? r.kept : 0, label: el.write.textContent, now: !el.now.hidden,
             paused: paused(), stop: el.cancel.hidden ? null : el.cancel.textContent.trim(), restart: el.restart ? !el.restart.hidden : false,
-            canon: P.frames.map((f) => !!f.canon),
+            canon: P.frames.map((f) => !!f.canon), live: !el.live.hidden, liveDir: el.live.dataset.dir || null,
           };
         })(),
         /** Tests: the pen stands still (on) or goes on, so that a page can be read as it is. */

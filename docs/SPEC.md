@@ -605,7 +605,11 @@ reloaded.
   once the line being written is back in view, no finger is on the page and the
   scrolling has rested for 250 ms: whoever scrolls to the pen, or waits for it further
   down, is carried along from there, and the view never jumps to a pen that is out of
-  it. "Sofort zeigen" (beside Stil while the pen writes) shows the rest at
+  it. Meanwhile a small round arrow sits in the middle of the view's lower edge (as a
+  chat leads back to its newest line): it is there only while something is written
+  live, the view has let go of the pen and the pen is out of view, points up or down
+  to the pen, and a tap brings the view to the pen and follows it again; paused, it is
+  gone. "Sofort zeigen" (beside Stil while the pen writes) shows the rest at
   once for this run; switching the pen off does the same. A page the pen left with
   strokes drawn out of their order is drawn whole once more when the pen is done, so
   the finished canvas is the page drawn whole, pixel for pixel (a page drawn whole is
@@ -614,6 +618,18 @@ reloaded.
   pages are drawn as before. A tap-rewrite with the pen on: the new ink of the piece is
   written by the pen; what moved with it is there at once. The PDF can be saved as soon
   as everything is written, also while the pen is on its way (the same bytes).
+- Zoom: two fingers on the pages zoom them, from 50 % to 400 % (near 100 %: 100 %), and
+  move them with the fingers; a trackpad's pinch or Ctrl + wheel does the same, and
+  Safari's own pinch gestures zoom the pages, never the whole app. While the gesture
+  lasts the pages are only scaled on the screen (a CSS transform, nothing drawn); when it
+  ends they take the new width, the point under the fingers stays where it is, and the
+  pages are drawn anew at the new size (sharp, within the page canvas's pixel limit). A
+  pinch is no tap, and neither is a finger lifted just after one; a tap on a zoomed page
+  picks its word as before. Wider than the view the pages scroll sideways too, and the
+  view following the pen keeps the stroke's side in view as well (a new line brings it
+  back to the line's start). Zoomed, a button with the zoom ("250 %") at the lower right
+  of the view goes back to 100 %. Works while the pages are written and afterwards
+  (tested in the browser with synthetic touches and Ctrl + wheel).
 - Aktualisieren: once a document is shown and its text (or the format choice) has
   changed, the button says "Aktualisieren". The new plan's pieces are matched with the
   old one's by their text and their place among equal texts (the n-th "die Reise" to

@@ -1140,6 +1140,136 @@ async function unwrap(browser, server) {
   await ctx.close();
 }
 
+/** Two fingers zoom the pages (and Ctrl + wheel, a trackpad's pinch): the point under the
+ *  fingers stays put, the pages are drawn anew at the new size, a tap still picks a word, a
+ *  pinch is no tap, and the zoom's button goes back to 100 %. */
+async function zoom(browser, server) {
+  const hf = await modelRepo();
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, dsf: 1 });
+  await ready(page);
+  await page.click('.gen-modes [data-mode="seite"]');
+  await page.fill('#pg-text', LETTER);
+  await writeSeeded(page);
+  await idle(page);
+  const d0 = await dbg(page);
+  const w = d0.words[Math.floor(d0.words.length / 2)];
+  const p0 = await wordPoint(page, w);
+  const width = () => page.evaluate(() => document.querySelector('#pg-pages .pg-page').getBoundingClientRect().width);
+  const canvasW = () => page.evaluate(async () => { await window.__hw.generate.painted(); return document.querySelector('#pg-pages .pg-page canvas').width; });
+  const w0 = await width(), c0 = await canvasW();
+  L.check('zoom: 100 % at first, no button for it', d0.zoom === 1 && await page.isHidden('#pg-zoom'));
+  /** Two fingers about (x, y), from `from` px apart to `to` px apart (synthetic touches). */
+  const pinch = (x, y, from, to, steps = 8) => page.evaluate(async ([cx, cy, a, b, n]) => {
+    const st = document.getElementById('pg-stage'), target = document.querySelector('#pg-pages .pg-page');
+    const pts = (d) => [new Touch({ identifier: 1, target, clientX: cx - d / 2, clientY: cy }), new Touch({ identifier: 2, target, clientX: cx + d / 2, clientY: cy })];
+    const fire = (type, touches, changed) => target.dispatchEvent(new TouchEvent(type, { touches, targetTouches: touches, changedTouches: changed, bubbles: true, cancelable: true }));
+    fire('touchstart', [pts(a)[0]], [pts(a)[0]]);
+    fire('touchstart', pts(a), [pts(a)[1]]);
+    let prevented = 0;
+    for (let k = 1; k <= n; k++) {
+      const t = pts(a + ((b - a) * k) / n);
+      const ev = new TouchEvent('touchmove', { touches: t, targetTouches: t, changedTouches: t, bubbles: true, cancelable: true });
+      target.dispatchEvent(ev);
+      if (ev.defaultPrevented) prevented++;
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    const t = pts(b);
+    fire('touchend', [t[0]], [t[1]]);
+    fire('touchend', [], [t[0]]);
+    return { prevented, n };
+  }, [x, y, from, to, steps]);
+  const pr = await pinch(p0.x, p0.y, 100, 200);
+  L.check('zoom: the browser neither pans nor zooms the app while two fingers pinch', pr.prevented === pr.n, JSON.stringify(pr));
+  const d1 = await dbg(page);
+  const p1 = await wordPoint(page, w);
+  L.check('zoom: two fingers apart zoom the pages to 200 %', Math.abs(d1.zoom - 2) < 0.01 && !d1.zooming, String(d1.zoom));
+  L.check('zoom: the pages are twice as wide', Math.abs((await width()) / w0 - 2) < 0.02, String((await width()) / w0));
+  L.check('zoom: the word under the fingers stays under them', Math.hypot(p1.x - p0.x, p1.y - p0.y) < 3, JSON.stringify([p0, p1]));
+  const sharp = await L.until(async () => (await canvasW()) > 1.8 * c0, 5000, 50).then(() => true, () => false);
+  L.check('zoom: the pages are drawn anew at the new size (sharp)', sharp, JSON.stringify([c0, await canvasW()]));
+  L.check('zoom: the pages scroll sideways now', await page.evaluate(() => { const st = document.getElementById('pg-stage'); return st.scrollWidth > st.clientWidth + 100; }));
+  L.check('zoom: the button shows the zoom', await page.isVisible('#pg-zoom') && (await page.textContent('#pg-zoom')).trim() === '200 %', await page.textContent('#pg-zoom'));
+  L.check('zoom: a pinch picks no word', d1.pick === null);
+  L.check('zoom: the drawn page equals the page drawn whole', (await canvasData(page, 0)).diff === 0);
+  // a tap on the zoomed page still picks its word
+  await page.waitForTimeout(400);
+  const p2 = await wordPoint(page, w);
+  await page.mouse.click(p2.x, p2.y);
+  L.check('zoom: a tap on the zoomed page picks the word', (await dbg(page)).pick === w.piece, JSON.stringify([(await dbg(page)).pick, w.piece]));
+  await page.keyboard.press('Escape');
+  // fingers together zoom out, not below 50 %
+  await pinch(p2.x, p2.y, 300, 20);
+  L.check('zoom: fingers together zoom out, to 50 % at the least', Math.abs((await dbg(page)).zoom - 0.5) < 0.01, String((await dbg(page)).zoom));
+  // Ctrl + wheel (a trackpad's pinch) zooms in about the pointer, once the wheel rests
+  const box = await page.locator('#pg-pages .pg-page').first().boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
+  await page.keyboard.down('Control');
+  for (let k = 0; k < 4; k++) { await page.mouse.wheel(0, -50); await page.waitForTimeout(20); }
+  await page.keyboard.up('Control');
+  await L.until(async () => !(await dbg(page)).zooming, 3000, 50);
+  const zw = (await dbg(page)).zoom;
+  L.check('zoom: Ctrl + wheel zooms in', zw > 0.9, String(zw));
+  // the button: back to 100 %
+  await pinch(p2.x, p2.y, 100, 250);
+  await page.click('#pg-zoom');
+  const d3 = await dbg(page);
+  L.check('zoom: the button goes back to 100 %', d3.zoom === 1 && await page.isHidden('#pg-zoom') && Math.abs((await width()) - w0) < 1, JSON.stringify([d3.zoom, await width(), w0]));
+  L.check('zoom: at 100 % nothing scrolls sideways', await page.evaluate(() => { const st = document.getElementById('pg-stage'); return st.scrollWidth <= st.clientWidth + 1; }));
+  L.check('zoom: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
+  await ctx.close();
+}
+
+/** The round arrow back to the pen: there while the writer has scrolled the pen out of view,
+ *  pointing to it; a tap brings the view to the pen and it follows again; gone when paused. */
+async function liveArrow(browser, server) {
+  const hf = await modelRepo();
+  const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/schreiben', signedIn: true, hf, init: `${FIXED_DAY}\n${SLOW_ENGINE(220)}`, dsf: 1, viewport: { width: 1280, height: 560 } });
+  await ready(page);
+  await page.click('.gen-modes [data-mode="seite"]');
+  await page.fill('#pg-text', LONG);
+  await writeSeeded(page);
+  const top = () => page.evaluate(() => document.getElementById('pg-stage').scrollTop);
+  const penInView = () => page.evaluate(() => {
+    const d = window.__hw.generate.pageDebug(), st = document.getElementById('pg-stage');
+    const cur = d.pen.cur; if (!cur) return null;
+    const f = document.querySelectorAll('#pg-pages .pg-page')[cur[0]].getBoundingClientRect(), s = st.getBoundingClientRect();
+    return f.bottom > s.top && f.top < s.bottom;
+  });
+  await L.until(async () => (await dbg(page)).pen.log.length >= 3, 60000, 60);
+  L.check('arrow: hidden while the view follows the pen', (await dbg(page)).pen.follow && await page.isHidden('#pg-live'));
+  const box = await page.locator('#pg-stage').boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // scrolled far ahead of the pen: the arrow points up to it
+  await page.mouse.wheel(0, 1600);
+  const shown = await L.until(() => page.isVisible('#pg-live'), 3000, 50).then(() => true, () => false);
+  const dir = await page.getAttribute('#pg-live', 'data-dir');
+  L.check('arrow: scrolled away from the pen, the arrow is there and points up to it', shown && dir === 'up' && !(await dbg(page)).pen.follow, JSON.stringify([shown, dir]));
+  const bb = await page.locator('#pg-live').boundingBox();
+  L.check('arrow: in the middle of the pages, at the lower edge, a 48 px target', bb && Math.abs(bb.x + bb.width / 2 - (box.x + box.width / 2)) < 20 && bb.y + bb.height <= box.y + box.height && bb.y + bb.height > box.y + box.height - 80 && bb.width >= 48 && bb.height >= 48, JSON.stringify([bb, box]));
+  const put = await top();
+  await page.click('#pg-live');
+  const back = await L.until(async () => (await dbg(page)).pen.follow && (await top()) < put - 200, 5000, 50).then(() => true, () => false);
+  L.check('arrow: a tap brings the view back to the pen and it follows again', back && await page.isHidden('#pg-live'), JSON.stringify([put, await top()]));
+  await L.until(async () => (await penInView()) === true, 5000, 50).catch(() => {});
+  L.check('arrow: the pen is in view', (await penInView()) === true);
+  // the pen further down, the view scrolled to the top: the arrow points down
+  await L.until(async () => (await top()) > 250, 150000, 150).catch(() => {});
+  await page.mouse.wheel(0, -100000);
+  const down = await L.until(async () => (await page.isVisible('#pg-live')) && (await page.getAttribute('#pg-live', 'data-dir')) === 'down', 3000, 50).then(() => true, () => false);
+  L.check('arrow: the pen below the view, the arrow points down', down, String(await top()));
+  await page.click('#pg-live');
+  L.check('arrow: down to the pen, following again', await L.until(async () => (await dbg(page)).pen.follow && (await top()) > 200 && await page.isHidden('#pg-live'), 5000, 50).then(() => true, () => false));
+  // paused: nothing is written live, no arrow
+  await page.mouse.wheel(0, -100000);
+  await L.until(() => page.isVisible('#pg-live'), 3000, 50).catch(() => {});
+  await page.click('#pg-cancel');
+  await L.until(async () => { const d = await dbg(page); return d.phase === 'idle' && d.pen.paused && !d.pen.cur; }, 30000, 100);
+  await page.waitForTimeout(200);
+  L.check('arrow: paused, no arrow', await page.isHidden('#pg-live'));
+  L.check('arrow: no page errors', noErrors(errors).length === 0, noErrors(errors).join(' | '));
+  await ctx.close();
+}
+
 (async () => {
   const server = await L.start();
   const browser = await L.launch();
@@ -1152,7 +1282,7 @@ async function unwrap(browser, server) {
     // here, one after the other.
     const GROUPS = {
       1: [[tablet, workersAgree, robustness, rich], [penWrites, penSlow, followBack]],
-      2: [[table, unwrap, plainSame, penSwitch, phoneDark], [pause, update]],
+      2: [[table, unwrap, plainSame, penSwitch, phoneDark, zoom], [pause, update, liveArrow]],
     };
     const group = process.env.PAGE_GROUP;
     if (group && !GROUPS[group]) throw new Error(`PAGE_GROUP: ${Object.keys(GROUPS).join(' or ')}`);
