@@ -1,0 +1,178 @@
+name: Modell für eine Person der Web-App trainieren
+
+# Läuft nur von Hand (kein Zeitplan). Trainiert aus den Zeilen EINER Person der Web-App (privates
+# Dataset handwriting-ml-userdb) ein Modell und legt es im privaten Modell-Repo
+# handwriting-ml-usermodels ab (scripts/train_writer.py: Rezept, Ablage, Index).
+#
+# Das Log dieses Workflows ist öffentlich. Deshalb:
+#   - "writer" ist nur der Schlüssel der Person (das zufällige Ende des Ordnernamens), nie der Name.
+#   - Das Skript schreibt ins Log nur Schlüssel, Zeilenzahlen und Messwerte; die Ausgabe des Trainings
+#     selbst geht in train.log (im privaten Modell-Repo). Der ganze Ordnername wird im Log maskiert.
+#   - Keine GitHub-Artefakte, kein Zwischenspeicher für Daten.
+#
+# options (JSON, alles freiwillig):
+#   {"rank": 16, "lr": 0.002, "epochs": 6, "epoch_items": 300, "lines": 50, "seed": 0, "eval_seeds": 2,
+#    "train_args": ["--dot-weight", "6"]}       train_args: nur die unten erlaubten Schalter von hw.train
+
+on:
+  workflow_dispatch:
+    inputs:
+      writer:
+        description: 'Schlüssel der Person (z. B. abc123xyz0), nicht der Name'
+        required: true
+        type: string
+      kind:
+        description: 'lora = nur Adapter trainieren, full = alle Gewichte'
+        required: true
+        type: choice
+        options: [lora, full]
+        default: lora
+      base:
+        description: 'Ausgangsmodell: mixbf, mixb, finn, iam oder hf:<Ordner im Forschungs-Modell-Repo>'
+        required: true
+        type: string
+        default: mixbf
+      stage:
+        description: 'trial = Versuch (nur für den Admin sichtbar), release = fertiges Modell'
+        required: true
+        type: choice
+        options: [trial, release]
+        default: trial
+      version:
+        description: 'Optional: Version wie 1.0 (leer = nächste der Person)'
+        required: false
+        type: string
+        default: ''
+      tag:
+        description: 'Optional: kurzes Wort für die Variante eines Versuchs (a-z, 0-9, . und -)'
+        required: false
+        type: string
+        default: ''
+      note:
+        description: 'Optional: Notiz für die Modell-Liste'
+        required: false
+        type: string
+        default: ''
+      options:
+        description: 'Optional: JSON mit Abweichungen vom Rezept (siehe Kopf der Datei)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: train-writer-${{ inputs.writer }}-${{ inputs.tag }}-${{ inputs.kind }}
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    name: Modell ${{ inputs.kind }} ${{ inputs.tag }}
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Abhängigkeiten installieren
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Modell trainieren, messen, ablegen
+        # der Schlüssel für Hugging Face nur in diesem Schritt; Eingaben nur über die Umgebung
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          IN_WRITER: ${{ inputs.writer }}
+          IN_KIND: ${{ inputs.kind }}
+          IN_BASE: ${{ inputs.base }}
+          IN_STAGE: ${{ inputs.stage }}
+          IN_VERSION: ${{ inputs.version }}
+          IN_TAG: ${{ inputs.tag }}
+          IN_NOTE: ${{ inputs.note }}
+          IN_OPTIONS: ${{ inputs.options }}
+        run: |
+          # Jede Eingabe wird geprüft und als eigenes Argument übergeben (nie als Shell-Text).
+          python3 - <<'EOF' > "$RUNNER_TEMP/train_writer.args"
+          import json, os, re, sys
+
+          def stop(msg):
+              sys.exit("Eingabe: " + msg)
+
+          e = os.environ
+          writer = e.get("IN_WRITER", "").strip()
+          if not re.fullmatch(r"[a-z0-9]{6,32}", writer):
+              stop("writer: nur der Schlüssel der Person (kleine Buchstaben und Ziffern), nicht der Ordnername")
+          kind = e.get("IN_KIND", "").strip() or "lora"
+          if kind not in ("lora", "full"):
+              stop("kind: lora oder full")
+          base = e.get("IN_BASE", "").strip() or "mixbf"
+          if ".." in base or not re.fullmatch(r"mixbf|mixb|finn|iam|hf:[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", base):
+              stop("base: mixbf, mixb, finn, iam oder hf:<Ordner>")
+          stage = e.get("IN_STAGE", "").strip() or "trial"
+          if stage not in ("trial", "release"):
+              stop("stage: trial oder release")
+          tmp = e["RUNNER_TEMP"]
+          args = [writer, "--kind", kind, "--base", base, "--stage", stage, "--upload",
+                  "--threads", str(os.cpu_count() or 2), "--cache", tmp + "/data_cache", "--out", tmp + "/writer"]
+          version = e.get("IN_VERSION", "").strip()
+          if version:
+              if not re.fullmatch(r"\d{1,3}\.\d{1,3}", version):
+                  stop("version: wie 1.0")
+              args += ["--version", version]
+          tag = e.get("IN_TAG", "").strip()
+          if tag:
+              if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,39}", tag):
+                  stop("tag: kleine Buchstaben, Ziffern, '.' und '-' (höchstens 40)")
+              args += ["--tag", tag]
+          note = "".join(c for c in e.get("IN_NOTE", "") if c.isprintable()).strip()[:120]
+          if note:
+              args += ["--note", note]
+          raw = e.get("IN_OPTIONS", "").strip()
+          if raw:
+              try:
+                  o = json.loads(raw)
+              except ValueError:
+                  stop("options: kein gültiges JSON")
+              if not isinstance(o, dict):
+                  stop("options: ein JSON-Objekt")
+              whole = {"rank": (1, 128), "epochs": (1, 40), "epoch_items": (20, 20000), "lines": (20, 5000),
+                       "seed": (0, 9999), "eval_seeds": (0, 5)}
+              for k, v in o.items():
+                  if k in whole:
+                      lo, hi = whole[k]
+                      if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+                          stop(f"options.{k}: eine ganze Zahl von {lo} bis {hi}")
+                      args += ["--" + k.replace("_", "-"), str(v)]
+                  elif k == "lr":
+                      if isinstance(v, bool) or not isinstance(v, (int, float)) or not 1e-6 <= v <= 0.1:
+                          stop("options.lr: eine Zahl von 1e-6 bis 0.1")
+                      args += ["--lr", f"{v:g}"]
+                  elif k != "train_args":
+                      stop(f"options: unbekannter Eintrag {k!r}")
+              extra = o.get("train_args")
+              if extra is not None:
+                  # Schalter von hw.train, die nur das Rezept ändern (keine Pfade, keine anderen Daten)
+                  allowed = {"--dot-weight", "--augment", "--input-noise", "--window-chars", "--real-share", "--batch",
+                             "--clip", "--new-char-boost", "--special-share", "--sd-shift", "--ema", "--lr-final",
+                             "--lora-alpha", "--lora-scaling", "--lora-targets", "--adapter-extra", "--level-words",
+                             "--no-level-words", "--calibration", "--line-size", "--max-points", "--tune",
+                             "--resample"}
+                  if not isinstance(extra, list) or not all(isinstance(x, str) for x in extra):
+                      stop("options.train_args: eine Liste von Texten")
+                  for x in extra:
+                      if not re.fullmatch(r"-?[A-Za-z0-9._+-]+", x) or (x.startswith("--") and x not in allowed):
+                          stop("options.train_args: nicht erlaubt (siehe Kopf der Datei)")
+                  if extra:
+                      args += ["--train-args"] + extra      # must come last: it takes everything after it
+          sys.stdout.write("".join(a + "\0" for a in args))
+          EOF
+          mapfile -d '' ARGS < "$RUNNER_TEMP/train_writer.args"
+          python scripts/train_writer.py "${ARGS[@]}"
