@@ -97,7 +97,7 @@ SNAPSHOT4_COMMIT = "13c3a1bac72bb606828aa0e3f1d1803b996f6df1"  # published de-co
 SNAPSHOT5_COMMIT = "9f12aed1976ffd89036a6d4b2b36dd9e9c293629"
 # the commit that publishes de-core@6: fill in its full hash once it exists; until then the
 # check that every published id of de-core@6 keeps its text and lang is skipped (with a note)
-SNAPSHOT6_COMMIT = ""
+SNAPSHOT6_COMMIT = "a257ce21f972de0df82baf2fbd9fd5d8bb694047"
 BLOCK = B.BLOCK
 N_OLD, N_FROZEN, N_V1 = B.N_OLD, B.N_FROZEN, 160
 UMLAUTS = "äöüÄÖÜß"
