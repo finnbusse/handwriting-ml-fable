@@ -1,5 +1,9 @@
 name: Modell für eine Person der Web-App trainieren
 
+# Der Titel eines Laufs: Schlüssel, Art, Verwendung und Variante. Daran erkennt die Web-App, zu wem
+# ein Lauf gehört. Ein Ordnername (er enthält einen Vornamen und einen Bindestrich) kommt nie in den Titel.
+run-name: ${{ contains(inputs.writer, '-') && 'Eingabe prüfen' || format('{0} {1} {2} {3}', inputs.writer, inputs.kind, inputs.stage, inputs.tag) }}
+
 # Läuft nur von Hand (kein Zeitplan). Trainiert aus den Zeilen EINER Person der Web-App (privates
 # Dataset handwriting-ml-userdb) ein Modell und legt es im privaten Modell-Repo
 # handwriting-ml-usermodels ab (scripts/train_writer.py: Rezept, Ablage, Index).
