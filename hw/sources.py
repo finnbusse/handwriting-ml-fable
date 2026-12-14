@@ -204,6 +204,35 @@ CAPTURE_SOURCES = ("handwriting-fable",)
 LINE_SOURCES = ("handwriting-gpt6.1sol",) + CAPTURE_SOURCES   # whole lines (October 2025 and the capture app)
 
 
+def use_dataset(repo: str, name: str | None = None) -> str:
+    """Read the capture app's recordings from another dataset: a collection
+    in which every writer has a folder of their own (raw/v1/<writer>/…), such
+    as the one the web app fills, instead of the main writer's.
+
+    From then on load_all() knows only that dataset: the older datasets all
+    belong to the main writer and must never come in for anyone else.  Returns
+    the source name (the dataset's name without its owner)."""
+    global LEGACY_SOURCES, CAPTURE_SOURCES, LINE_SOURCES
+    name = name or repo.split("/")[-1]
+    LEGACY_SOURCES = {name: (repo, "hwline-v1")}
+    CAPTURE_SOURCES = (name,)
+    LINE_SOURCES = (name,)
+    return name
+
+
+def download_writer(repo: str, writer: str, cache_dir: str, token: str | None = None) -> str:
+    """One writer's folder of a collection dataset (raw/v1/<writer>/… and the
+    writer's card), into the place load_all(fetch=False) reads it from.  Other
+    writers' lines are not fetched."""
+    from huggingface_hub import snapshot_download
+
+    full = repo if "/" in repo else f"{REPO_OWNER}/{repo}"
+    local = os.path.join(cache_dir, full.replace("/", "__"))
+    snapshot_download(full, repo_type="dataset", token=token, local_dir=local,
+                      allow_patterns=[f"raw/v1/{writer}/**/*.json", f"writers/{writer}.json"])
+    return local
+
+
 def load_all(cache_dir: str, token: str | None = None, extra: dict | None = None,
              fetch: bool = True, writer: str | None = None, legacy: bool = True,
              lines_only: bool = False, brush_cache: str | None = None) -> list[Ink]:
