@@ -13,7 +13,7 @@ const ROOT = require('./server.cjs').ROOT;
 const INDEX = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 // three A4 pages, so that the document has something to scroll
 const HARNESS = `<script type="module">
-import { createEditor } from './js/generate/editor-tools.js';
+import { createEditor, applyTool } from './js/generate/editor-tools.js';
 import { createFormatHelp } from './js/generate/format-help.js';
 document.body.dataset.route = 'schreiben';
 for (const v of document.querySelectorAll('.view')) v.hidden = v.id !== 'v-schreiben';
@@ -23,9 +23,13 @@ document.getElementById('pg-stage').hidden = false;
 document.getElementById('gen-work').hidden = false;
 const pages = document.getElementById('pg-pages');
 for (let i = 0; i < 3; i++) { const p = document.createElement('div'); p.className = 'pg-page'; pages.insertBefore(p, document.getElementById('pg-pick')); }
-const ed = window.__ed = { format: 'markdown', inputs: 0 };
-document.getElementById('pg-text').addEventListener('input', () => { ed.inputs++; });
-ed.editor = createEditor({ text: document.getElementById('pg-text'), root: document.getElementById('gen'), format: () => ed.format });
+const ed = window.__ed = { format: 'markdown', inputs: 0, types: [], notes: [], applyTool };
+document.getElementById('pg-text').addEventListener('input', (e) => { ed.inputs++; ed.types.push(e.inputType); });
+ed.editor = createEditor({ text: document.getElementById('pg-text'), root: document.getElementById('gen'), format: () => ed.format, note: (m) => ed.notes.push(m) });
+// what showCaret lays out: the characters of every hidden copy of the field put into the page
+ed.probed = 0;
+new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) for (const t of n.nodeName === 'TEXTAREA' ? [n] : n.querySelectorAll ? n.querySelectorAll('textarea') : []) ed.probed += t.value.length; })
+  .observe(document.body, { childList: true });
 createFormatHelp({ text: document.getElementById('pg-text'), getFormat: () => 'auto', setFormat: () => {}, onText: () => {} });
 // Stil as view.js opens it
 const style = document.getElementById('gen-style'), styleBtn = document.getElementById('gen-style-btn');
@@ -114,6 +118,18 @@ async function pure() {
   ];
   const badKeys = keys.filter(([k, a, b, f]) => key(k, a, f) !== b).map(([k, a, b, f]) => `${k}: ${JSON.stringify(a)} -> ${JSON.stringify(key(k, a, f))}, wanted ${JSON.stringify(b)}`);
   L.check(`node: ${keys.length} list key cases (Enter goes on and ends a list, Tab and Shift+Tab move a level)`, !badKeys.length, badKeys.join(' | '));
+  // "Textdatei öffnen": the encodings a text file comes in
+  const { decodeText } = await import('../../web/js/generate/editor-tools.js');
+  const de = 'Grüße aus Köln – „gut“ €';
+  const files = [
+    ['UTF-8', Buffer.from(de, 'utf8'), de], ['UTF-8 with BOM', Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(de, 'utf8')]), de],
+    ['Windows-1252', Buffer.from([0x47, 0x72, 0xFC, 0xDF, 0x65, 0x20, 0x96, 0x20, 0x84, 0x67, 0x75, 0x74, 0x93, 0x20, 0x80]), 'Grüße – „gut“ €'],
+    ['UTF-16LE with BOM', Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(de, 'utf16le')]), de],
+    ['UTF-16BE with BOM', Buffer.concat([Buffer.from([0xFE, 0xFF]), Buffer.from(de, 'utf16le').swap16()]), de],
+    ['no text (a NUL)', Buffer.from([0x50, 0x4B, 0x03, 0x04, 0x00, 0x00]), null], ['empty', Buffer.alloc(0), ''],
+  ];
+  const badFiles = files.filter(([, b, want]) => decodeText(b) !== want).map(([name, b]) => `${name}: ${JSON.stringify(decodeText(b))}`);
+  L.check(`node: text files read as UTF-8, UTF-16 and Windows-1252, no text refused (${files.length} cases)`, !badFiles.length, badFiles.join(' | '));
 }
 
 // ---------- the browser ----------
@@ -133,7 +149,7 @@ const overflow = (page) => page.evaluate(() => {
   const v = document.getElementById('v-schreiben');
   return { page: v.scrollWidth > v.clientWidth + 1, out };
 });
-const small = (page) => page.evaluate(() => [...document.querySelectorAll('#pg-marks button, #pg-editor-btn, #pg-size-btn, #pg-write')]
+const small = (page) => page.evaluate(() => [...document.querySelectorAll('#pg-marks button, #pg-editor-btn, #pg-size-btn, #pg-open, #pg-open-wide, #pg-write')]
   .filter((e) => e.offsetParent).map((e) => e.getBoundingClientRect()).filter((r) => r.height < 47.5 || r.width < 47.5).length);
 
 async function wide(browser, server) {
@@ -254,6 +270,28 @@ async function narrow(browser, server) {
 async function tools(browser, server) {
   const { page, ctx, errors } = await open(browser, server, { viewport: { width: 1280, height: 800 } });
   const tap = async (t) => { await page.click(`#pg-marks [data-tool="${t}"]`); };
+  // the browser's own undo in a field only typed in: all of it, a deletion back to empty too
+  await page.focus('#pg-text');
+  await page.keyboard.type('erste Zeile');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('zweite');
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Control+z');
+  const undel = await val(page);
+  await page.keyboard.press('Control+z');
+  L.check('typed, all deleted: Strg+Z brings it back, and goes on back through the typing', undel === 'erste Zeile\nzweite' && 'erste Zeile\nzweite'.startsWith(await val(page)) && (await val(page)) !== undel, JSON.stringify([undel, await val(page)]));
+  // a text set by a script (as "Beispiel einsetzen" does): Chromium's steps from before no
+  // longer fit it, and its redo would put old text in at the end
+  await page.keyboard.type(' und mehr');
+  await page.evaluate(() => { const t = document.getElementById('pg-text'); t.value = 'Neuer Text'; t.setSelectionRange(10, 10); });
+  const hist = [];
+  for (const k of ['Control+z', 'Control+z', 'Control+z', 'Control+Shift+z', 'Control+Shift+z', 'Control+y']) { await page.keyboard.press(k); hist.push(await val(page)); }
+  await page.keyboard.type('!');
+  await page.keyboard.press('Control+z');
+  const typedOn = await val(page);
+  await page.keyboard.press('Control+z');
+  L.check('a text set by a script: Strg+Z and Strg+Umschalt+Z change nothing; what is typed after it is undone, and no further', hist.every((v) => v === 'Neuer Text') && typedOn === 'Neuer Text' && (await val(page)) === 'Neuer Text', JSON.stringify([hist, typedOn, await val(page)]));
   const steps = [
     // [tool, before, after]: on a selection, on a caret, on several lines, and off again
     ['bold', 'ein «Wort» hier', 'ein **«Wort»** hier'], ['bold', null, 'ein «Wort» hier'],
@@ -325,6 +363,247 @@ async function tools(browser, server) {
   await ctx.close();
 }
 
+// ---------- long texts ----------
+
+/** n characters of notes: paragraphs of 3 to 40 words (many wrap over several lines), a
+ *  heading now and then, blank lines between. */
+function longText(n) {
+  const words = 'Licht Wasser Zelle Energie Pflanze Sauerstoff Garten Stadt Brücke Winter Abend Kloster Prüfung und die der mit für ist auf dem'.split(' ');
+  let seed = 3;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const out = [];
+  for (let i = 0, len = 0; len < n; i++) {
+    const p = Array.from({ length: 3 + Math.floor(rnd() * 40) }, () => words[Math.floor(rnd() * words.length)]).join(' ');
+    out.push(i % 7 === 0 ? `## ${p.slice(0, 30)}` : p);
+    len += p.length + 2;
+  }
+  return out.join('\n\n').slice(0, n);
+}
+
+/** The keyboard opened (420 px visible) with the caret at pos and the field scrolled to its
+ *  top: where the field scrolled to, where the caret's line says it must (a hidden copy of
+ *  the field with all of the text up to the caret, as for a short text), and the
+ *  characters laid out to find it. */
+async function caretAt(page, pos) {
+  await page.evaluate((p) => {
+    const x = document.getElementById('pg-text');
+    window.__vv.h = null; window.__vv.top = null; window.__vv.dispatchEvent(new Event('resize'));
+    x.focus(); x.setSelectionRange(p, p); x.scrollTop = 0;
+    window.__ed.probed = 0;
+    window.__vv.h = 420; window.__vv.dispatchEvent(new Event('resize'));
+  }, pos);
+  await page.waitForTimeout(250);
+  return page.evaluate(() => {
+    const x = document.getElementById('pg-text'), cs = getComputedStyle(x), lh = parseFloat(cs.lineHeight) || 25;
+    const probed = window.__ed.probed;
+    const p = document.createElement('textarea');
+    p.style.cssText = `position:absolute;visibility:hidden;left:-9999px;top:0;height:0;box-sizing:border-box;border:0;overflow:hidden;white-space:pre-wrap;width:${x.clientWidth}px;padding:0 ${cs.paddingRight} 0 ${cs.paddingLeft};font:${cs.font};line-height:${lh}px`;
+    p.value = x.value.slice(0, x.selectionEnd);
+    document.body.append(p);
+    const y = Math.max(p.scrollHeight, lh);
+    p.remove();
+    const h = x.clientHeight - 2 * parseFloat(cs.paddingTop);
+    return { top: x.scrollTop, want: y > h ? Math.min(y - h, x.scrollHeight - x.clientHeight) : 0, probed };
+  });
+}
+
+async function long(browser, server) {
+  const { page, ctx, errors } = await open(browser, server, { viewport: { width: 1280, height: 800 } });
+  // a mark over all of a long text goes in at once: one input event (Chromium fires one per
+  // line through its editing, and took half a minute for this)
+  const big = longText(400000);
+  await page.evaluate((v) => { const t = document.getElementById('pg-text'); t.value = v; t.focus(); t.select(); window.__ed.inputs = 0; }, big);
+  let t0 = Date.now();
+  await page.click('#pg-marks [data-tool="bold"]');
+  const ms = Date.now() - t0;
+  const all = await page.evaluate((v) => {
+    const t = document.getElementById('pg-text'), want = window.__ed.applyTool('bold', v, 0, v.length, 'markdown');
+    window.__orig = v; window.__want = want.text;
+    return { same: t.value === want.text, length: t.value.length, sel: [t.selectionStart, t.selectionEnd, want.start, want.end], inputs: window.__ed.inputs };
+  }, big);
+  L.check(`bold over all of 400 000 characters: right, one input event, in ${ms} ms (under 10 s)`, all.same && all.inputs === 1 && all.sel[0] === all.sel[2] && all.sel[1] === all.sel[3] && ms < 10000, JSON.stringify(all));
+  // that clears the browser's undo; the editor's own takes it back and puts it in again
+  const now = () => page.evaluate(() => { const t = document.getElementById('pg-text'); return { orig: t.value === window.__orig, want: t.value === window.__want, length: t.value.length, sel: [t.selectionStart, t.selectionEnd], inputs: window.__ed.inputs, type: window.__ed.types[window.__ed.types.length - 1] }; });
+  await page.evaluate(() => { window.__ed.inputs = 0; });
+  t0 = Date.now();
+  await page.keyboard.press('Control+z');
+  const back = await now(), backMs = Date.now() - t0;
+  L.check(`Strg+Z after it: the 400 000 characters as they were, selected as before, one input event (${backMs} ms)`, back.orig && back.sel[0] === 0 && back.sel[1] === big.length && back.inputs === 1 && back.type === 'historyUndo' && backMs < 5000, JSON.stringify(back));
+  await page.keyboard.press('Control+Shift+z');
+  const fore = await now();
+  L.check('Strg+Umschalt+Z: the mark in again', fore.want && fore.sel[0] === all.sel[2] && fore.sel[1] === all.sel[3] && fore.type === 'historyRedo', JSON.stringify(fore));
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+y');
+  L.check('Strg+Z, then Strg+Y: in again too', (await now()).want);
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('x');
+  const typedX = (await now()).length;
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  L.check('a letter typed after it: Strg+Z takes the letter back (the browser), then the mark (the editor)', typedX === all.length + 1 && (await now()).orig);
+  // what Chromium still keeps from before (its steps no longer fit the text) is not let through
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  const under = await now();
+  await page.keyboard.press('Control+Shift+z');
+  await page.keyboard.press('Control+Shift+z');
+  await page.keyboard.press('Control+y');
+  const over = await now();
+  L.check('Strg+Z past them changes nothing; Strg+Umschalt+Z puts the mark in again and no old text after it', under.orig && over.want, JSON.stringify([under, over]));
+  // many lines of a long text: at once too (100 lines of 400 000 characters: over a second through Chromium's editing)
+  const hundred = await page.evaluate((v) => {
+    const t = document.getElementById('pg-text'), a = v.indexOf('\n', 200000) + 1;
+    let b = a;
+    for (let i = 0; i < 100; i++) b = v.indexOf('\n', b + 1);
+    t.value = v; t.focus(); t.setSelectionRange(a, b); window.__ed.inputs = 0;
+    return { a, b, want: window.__ed.applyTool('list', v, a, b, 'markdown').text };
+  }, big);
+  t0 = Date.now();
+  await page.click('#pg-marks [data-tool="list"]');
+  const h = await page.evaluate((w) => ({ same: document.getElementById('pg-text').value === w, inputs: window.__ed.inputs }), hundred.want);
+  L.check(`a list over 100 lines of 400 000 characters: one input event (${Date.now() - t0} ms)`, h.same && h.inputs === 1, JSON.stringify(h));
+  // Everyday edits keep the browser's editing and its undo: what was typed before stays
+  // undoable too.  30 lines typed after a word, all selected, Liste:
+  await page.fill('#pg-text', '');
+  await page.focus('#pg-text');
+  await page.keyboard.type('Hallo Welt');
+  await page.keyboard.press('Enter');
+  const shopping = Array.from({ length: 30 }, (_, i) => `Einkauf ${i + 1}`).join('\n');
+  await page.keyboard.insertText(shopping);
+  const typed = await val(page);
+  await page.keyboard.press('Control+a');
+  await page.evaluate(() => { window.__ed.inputs = 0; });
+  await page.click('#pg-marks [data-tool="list"]');
+  const listed = await page.evaluate(() => ({ v: document.getElementById('pg-text').value, inputs: window.__ed.inputs }));
+  await page.keyboard.press('Control+z');
+  const z1 = await val(page);
+  await page.keyboard.press('Control+z');
+  const z2 = await val(page);
+  L.check('a list over 31 typed lines: through the browser\'s editing; Strg+Z takes it back, a second Strg+Z what was typed before',
+    listed.v === typed.split('\n').map((s) => `- ${s}`).join('\n') && listed.inputs > 1 && z1 === typed && z2 !== typed && typed.startsWith(z2), JSON.stringify({ listed: listed.inputs, z1: z1.length, z2: z2.length, typed: typed.length }));
+  // a letter of 2 500 characters with one line break, all of it made bold
+  const letter = `Liebe Oma,\n${'wir waren heute im Garten und haben viel gelacht. '.repeat(50)}`;
+  await page.fill('#pg-text', letter);
+  const before = await val(page);
+  await page.keyboard.press('Control+a');
+  await page.click('#pg-marks [data-tool="bold"]');
+  const bolded = await val(page);
+  await page.keyboard.press('Control+z');
+  L.check(`bold over a letter of ${before.length} characters: Strg+Z takes it back (the browser's own undo)`, bolded !== before && (await val(page)) === before, JSON.stringify([before.length, bolded.length]));
+
+  // The caret of a long text, with the keyboard: found where a hidden copy of all of the
+  // text up to it says, but only what changed is laid out again
+  const text = longText(60000);
+  await page.fill('#pg-text', text);
+  const mid = text.indexOf(' ', text.indexOf('\n', 45000) + 40);           // inside a paragraph
+  const a = await caretAt(page, mid);
+  L.check('long text, caret deep in a paragraph: the field scrolls exactly to its line', a.want > 10000 && Math.abs(a.top - a.want) <= 1, JSON.stringify(a));
+  const again = await page.evaluate(async () => {
+    window.__ed.probed = 0;
+    window.__vv.h = null; window.__vv.dispatchEvent(new Event('resize'));           // closed
+    await new Promise((r) => setTimeout(r, 100));
+    window.__vv.h = 420; window.__vv.dispatchEvent(new Event('resize'));            // open again, nothing typed
+    await new Promise((r) => setTimeout(r, 100));
+    return window.__ed.probed;
+  });
+  L.check('keyboard closed and opened again, nothing typed: nothing laid out', again === 0, String(again));
+  // a font that came in since (the web font after the one before it: the same font string)
+  const font = await page.evaluate(async () => {
+    window.__ed.probed = 0;
+    document.fonts.dispatchEvent(new Event('loadingdone'));
+    window.__vv.h = null; window.__vv.dispatchEvent(new Event('resize'));
+    await new Promise((r) => setTimeout(r, 100));
+    window.__vv.h = 420; window.__vv.dispatchEvent(new Event('resize'));
+    await new Promise((r) => setTimeout(r, 100));
+    return window.__ed.probed;
+  });
+  L.check(`a font loaded since: measured again (${font} characters)`, font > 40000, String(font));
+  const pan = await page.evaluate(async () => {
+    const x = document.getElementById('pg-text');
+    x.scrollTop = 0;
+    for (const top of [40, 80, 120]) { window.__vv.top = top; window.__vv.dispatchEvent(new Event('scroll')); await new Promise((r) => requestAnimationFrame(() => setTimeout(r))); }
+    window.__vv.top = null;
+    return { top: x.scrollTop, kb: getComputedStyle(document.getElementById('gen')).getPropertyValue('--pg-kb').trim() };
+  });
+  L.check('the view panned under the open keyboard: the caret is not looked for again', pan.top === 0 && pan.kb === '260px', JSON.stringify(pan));
+  await page.keyboard.type('x');
+  const b = await caretAt(page, mid + 1);
+  L.check(`a letter typed, the keyboard opened again: only the caret's paragraph laid out (${b.probed} characters, ${a.probed} the first time)`, Math.abs(b.top - b.want) <= 1 && b.probed < 5000 && a.probed > 40000, JSON.stringify([a, b]));
+  const line = text.indexOf('\n\n', 55000) + 2;                               // at the start of a line
+  const c = await caretAt(page, line);
+  const d = await caretAt(page, text.length + 1);                              // at the end
+  L.check('long text, caret at the start of a line and at the end: exact', Math.abs(c.top - c.want) <= 1 && Math.abs(d.top - d.want) <= 1, JSON.stringify([c, d]));
+  L.check('long: no page errors', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// ---------- "Textdatei öffnen" ----------
+
+async function file(browser, server) {
+  const pick = async (page, btn, f) => { const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click(btn)]); await fc.setFiles(f); await page.waitForTimeout(150); };
+  const state = (page) => page.evaluate(() => { const t = document.getElementById('pg-text'); return { v: t.value, sel: [t.selectionStart, t.selectionEnd], inputs: window.__ed.inputs, type: window.__ed.types[window.__ed.types.length - 1], notes: window.__ed.notes.slice() }; });
+  {
+    const { page, ctx, errors } = await open(browser, server, { viewport: { width: 1280, height: 800 } });
+    const b = await box(page, '#pg-open-wide'), t = await box(page, '#pg-text');
+    L.check('1280x800: "Textdatei öffnen" above the text\'s right edge (the Formatierung row has no room)', b && t && Math.abs(b.right - t.right) < 2 && b.bottom <= t.top + 1 && b.height >= 47.5 && await page.isHidden('#pg-open'), JSON.stringify([b, t]));
+    L.check('the file input takes text files', (await page.getAttribute('#pg-file', 'accept')) === '.txt,.md,.tex,text/plain');
+    await page.fill('#pg-text', 'mein Text');
+    await page.evaluate(() => { window.__ed.inputs = 0; });
+    // a text in the field: a question first; Behalten (and Escape) keep it
+    const brief = { name: 'brief.txt', mimeType: 'text/plain', buffer: Buffer.from('Grüße aus Köln\r\nzweite Zeile', 'latin1') };
+    await pick(page, '#pg-open-wide', brief);
+    const asked = await page.evaluate(() => { const d = document.getElementById('pg-file-ask'); return d && d.open ? { title: d.querySelector('h2').textContent, text: d.querySelector('p').textContent, focus: document.activeElement.id } : null; });
+    L.check('a file opened over a text: the question "Text ersetzen?" with the file\'s name, Behalten focused', asked && asked.title === 'Text ersetzen?' && asked.text.includes('„brief.txt“') && asked.focus === 'pg-file-keep', JSON.stringify(asked));
+    await page.click('#pg-file-keep');
+    const kept = await state(page);
+    L.check('Behalten: the field\'s text stays, no input event', kept.v === 'mein Text' && kept.inputs === 0 && !(await page.evaluate(() => document.getElementById('pg-file-ask').open)), JSON.stringify(kept));
+    await pick(page, '#pg-open-wide', brief);
+    await page.keyboard.press('Escape');
+    L.check('Escape: kept too', (await state(page)).v === 'mein Text' && !(await page.evaluate(() => document.getElementById('pg-file-ask').open)));
+    await pick(page, '#pg-open-wide', brief);
+    await page.click('#pg-file-replace');
+    await page.waitForTimeout(100);
+    const s1 = await state(page);
+    L.check('Ersetzen: its text in place of the field\'s, line breaks as typed, one input event as a paste, the caret at the start', s1.v === 'Grüße aus Köln\nzweite Zeile' && s1.inputs === 1 && s1.type === 'insertFromPaste' && s1.sel[0] === 0 && s1.sel[1] === 0, JSON.stringify(s1));
+    // the text it replaced comes back with Strg+Z (the browser's own undo is gone with the value)
+    await page.focus('#pg-text');
+    await page.keyboard.press('Control+z');
+    const s1b = await state(page);
+    await page.keyboard.press('Control+Shift+z');
+    const s1c = await state(page);
+    L.check('Strg+Z: the text it replaced is back; Strg+Umschalt+Z: the file\'s again', s1b.v === 'mein Text' && s1b.type === 'historyUndo' && s1c.v === s1.v && s1c.type === 'historyRedo', JSON.stringify([s1b, s1c]));
+    await page.click('#pg-editor-btn');
+    L.check('text put away: "Textdatei öffnen" goes with it', await page.isHidden('#pg-open-wide'));
+    await page.click('#pg-editor-btn');
+    L.check('file, wide: no page errors', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+  }
+  {
+    const { page, ctx, errors } = await open(browser, server, { viewport: { width: 390, height: 844 } });
+    const b = await box(page, '#pg-open'), f = await box(page, '#pg-format');
+    L.check('390x844: "Textdatei öffnen" in the Formatierung row, after it', b && f && Math.abs(b.top - f.top) < 1 && b.left > f.right && b.height >= 47.5 && await page.isHidden('#pg-open-wide'), JSON.stringify([b, f]));
+    // more than the Android clipboard hands on (about 1 MB)
+    const huge = longText(1200000);
+    await page.evaluate(() => { window.__ed.inputs = 0; });
+    let t0 = Date.now();
+    await pick(page, '#pg-open', { name: 'skript.md', mimeType: 'text/markdown', buffer: Buffer.from(huge, 'utf8') });
+    await L.until(() => page.evaluate((n) => document.getElementById('pg-text').value.length === n, huge.length), 30000, 100).catch(() => {});
+    const s2 = await page.evaluate((h) => ({ same: document.getElementById('pg-text').value === h, inputs: window.__ed.inputs }), huge);
+    L.check(`a file of 1 200 000 characters comes in whole, as one input event (${Date.now() - t0} ms)`, s2.same && s2.inputs === 1, JSON.stringify(s2));
+    await page.fill('#pg-text', 'bleibt');
+    await page.evaluate(() => { window.__ed.inputs = 0; });
+    await pick(page, '#pg-open', { name: 'bild.txt', mimeType: 'text/plain', buffer: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x00, 0x00, 0x0D, 0x0A]) });
+    const s3 = await state(page);
+    L.check('no text in the file: the field stays as it was, the note says why, nothing asked', s3.v === 'bleibt' && s3.inputs === 0 && s3.notes.includes('Diese Datei kann ich nicht als Text lesen.') && !(await page.evaluate(() => document.getElementById('pg-file-ask')?.open)), JSON.stringify(s3));
+    // a log picked by mistake: over 2 MB is not read (it would be kept as the text)
+    await pick(page, '#pg-open', { name: 'protokoll.txt', mimeType: 'text/plain', buffer: Buffer.alloc(2 * 1024 * 1024 + 1, 0x61) });
+    const s4 = await state(page);
+    L.check('a file over 2 MB: the field stays as it was, the note says why', s4.v === 'bleibt' && s4.inputs === 0 && s4.notes.includes('Diese Datei ist zu groß für das Textfeld (höchstens 2 MB).'), JSON.stringify({ ...s4, v: s4.v.slice(0, 20) }));
+    L.check('file, narrow: no page errors', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+  }
+}
+
 // ---------- the real app (needs the test model) ----------
 
 async function app(browser, server) {
@@ -373,6 +652,8 @@ async function app(browser, server) {
     await wide(browser, server);
     await narrow(browser, server);
     await tools(browser, server);
+    await long(browser, server);
+    await file(browser, server);
     await app(browser, server);
   } catch (e) {
     console.error(e); L.check('test ran without exception', false, String(e));

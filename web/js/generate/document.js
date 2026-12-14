@@ -532,6 +532,14 @@ function planRich(doc, normalize) {
   const between = (a, b) => { const x = styles[a], y = styles[b]; return sid({ underline: x.underline && y.underline, strike: x.strike && y.strike, mark: x.mark === y.mark ? x.mark : null, color: x.color === y.color ? x.color : null }); };
   const blocks = [], lines = [], paragraphs = [], pieces = [];
   const stats = { runs: 0, longRuns: 0, longOnBorders: 0, shortRuns: 0, shortInPieces: 0 };
+  // How many written characters a typed one becomes: normalize is pure, so it is asked once
+  // per distinct character, not once per typed one (that was a third of the plan's time)
+  const counts = new Map();
+  const normalCount = (ch) => {
+    let m = counts.get(ch);
+    if (m === undefined) { m = 0; for (const _ of normalize(ch).replaceAll(' ', '')) m++; counts.set(ch, m); }
+    return m;
+  };
   for (const [bi, b0] of (doc.blocks || []).entries()) {
     const b = b0 && typeof b0 === 'object' ? b0 : {};
     const type = BLOCK_TYPES.includes(b.type) ? b.type : 'paragraph';
@@ -581,7 +589,7 @@ function planRich(doc, normalize) {
         if (!parts.length) continue;
         // each typed character's own normal form tells which written characters it became
         const per = [];
-        [...t.typed].forEach((ch, i) => { for (const _ of normalize(ch).replaceAll(' ', '')) per.push(t.cs[i]); });
+        [...t.typed].forEach((ch, i) => { for (let m = normalCount(ch); m > 0; m--) per.push(t.cs[i]); });
         const n = [...parts.join('')].length;
         const cs = per.length === n ? per : new Array(n).fill(dominant([...t.typed], t.cs));
         let at = 0;
@@ -590,7 +598,9 @@ function planRich(doc, normalize) {
       items.forEach((it, i) => {
         if (i > 0) { const p = items[i - 1]; line.chars.push(' '); line.sty.push(between(p.arrow ? p.s : p.cs[p.cs.length - 1], it.arrow ? it.s : it.cs[0])); }
         it.at = line.chars.length;
-        if (it.arrow) { line.chars.push('→'); line.sty.push(it.s); } else { line.chars.push(...it.text); line.sty.push(...it.cs); it.dom = dominant([...it.text], it.cs); }
+        // one by one: a token of 130 000 characters or more (a pasted URL) spread into push()
+        // would overflow the stack
+        if (it.arrow) { line.chars.push('→'); line.sty.push(it.s); } else { for (const ch of it.text) line.chars.push(ch); for (const c of it.cs) line.sty.push(c); it.dom = dominant([...it.text], it.cs); }
       });
       // pieces: an arrow and a long styled run are piece borders, but a stretch of 3
       // characters or fewer joins its neighbour, across an arrow too ("A -> B" is the
@@ -724,6 +734,53 @@ export const TABLE_FIT = [1, 0.9, 0.8, 0.7];
 export const HEAD_GAP = 0.45;
 const NARROW = new Set([...'iljtfrI1.,:;!|\'']), WIDE = new Set([...'mwMW']);
 const charWeight = (c) => (c === ' ' ? 1.6 : NARROW.has(c) ? 0.55 : WIDE.has(c) ? 1.5 : /\p{Lu}/u.test(c) ? 1.2 : 1);
+
+/**
+ * Step 2 of the layout of a structured plan: its rows on pages of nLines lines (sets row.page,
+ * row.line), the rows of each page.  A blank row never opens a page; a heading keeps its next
+ * row; a box or a table row that fits on a page is not split; a page break ends a page.
+ */
+export function paginate(rows, nLines) {
+  const pagesRows = [];
+  let cur = null, line = 0, chainUntil = -1;
+  // The chain a row starts: the rest of its box and of its table row, and on through every
+  // heading to the next row it keeps (the next one not blank, unless a page break comes
+  // first).  Known for every row in one pass from the end, so that a box longer than a
+  // page (a quoted e-mail, '> ' on every line) does not walk to its end from each of its
+  // rows again (800 000 characters: 1.1 s per layout).  keepEnd: the last of the headings
+  // from a row on.
+  const NR = rows.length, chainEnd = new Int32Array(NR), keepEnd = new Int32Array(NR);
+  {
+    const boxEnd = new Int32Array(NR), trowEnd = new Int32Array(NR), filled = new Int32Array(NR + 1);
+    filled[NR] = NR;                                // filled[r]: the first row from r on not blank
+    for (let r = NR - 1; r >= 0; r--) {
+      const row = rows[r], later = r + 1 < NR ? rows[r + 1] : null;
+      filled[r] = row.kind !== 'blank' ? r : filled[r + 1];
+      boxEnd[r] = later && later.box === row.box ? boxEnd[r + 1] : r;
+      trowEnd[r] = later && later.trow === row.trow ? trowEnd[r + 1] : r;
+      keepEnd[r] = row.keep && later ? keepEnd[r + 1] : r;
+      let e = r;
+      if (row.box !== null && row.kind !== 'break') e = boxEnd[e];
+      if (rows[e].trow !== undefined) e = trowEnd[e];
+      const n = filled[e + 1];
+      chainEnd[r] = !rows[e].keep || n >= NR || rows[n].kind === 'break' ? e : chainEnd[n];
+    }
+  }
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    if (row.kind === 'break') { cur = null; continue; }
+    if (r > chainUntil && row.kind !== 'blank' && (row.keep || row.box !== null || row.trow !== undefined)) {
+      let e = chainEnd[r];
+      if (e - r + 1 > nLines && row.keep) e = keepEnd[r];
+      if (e - r + 1 <= nLines) { if (cur && line + (e - r + 1) > nLines) cur = null; chainUntil = e; }
+    }
+    if (row.kind === 'blank' && !cur) continue;
+    if (!cur) { cur = []; pagesRows.push(cur); line = 0; }
+    row.page = pagesRows.length - 1; row.line = line; cur.push(row);
+    if (++line >= nLines) cur = null;
+  }
+  return pagesRows;
+}
 
 /** Lay out a structured plan (planRich).  Same return shape as layoutDocument, plus
  *  rich: true, blocks, styles, notes, stats, and per page styles (one per stroke),
@@ -871,7 +928,10 @@ function layoutRich(plan, written, settings, { gapXh, sizeByBias, typical }) {
       if (stop || made.length < 2) return null;
       const parts = made.map((rs, i) => {
         const its = rs.flatMap((r) => r.items || []);
-        return { part: groups[i].part, rows: rs, items: its, size: rs[0].size, lo: Math.min(...its.map((it) => it.x)), hi: Math.max(...its.map((it) => it.x + it.wide)) };
+        // folded, not spread: a part may hold more items than a call takes arguments
+        let lo = Infinity, hi = -Infinity;
+        for (const it of its) { lo = Math.min(lo, it.x); hi = Math.max(hi, it.x + it.wide); }
+        return { part: groups[i].part, rows: rs, items: its, size: rs[0].size, lo, hi };
       });
       // a letter width of the writing at body size: the parts' own words
       let wide = 0, chars = 0;
@@ -896,7 +956,7 @@ function layoutRich(plan, written, settings, { gapXh, sizeByBias, typical }) {
     }
     parts.forEach((p, i) => {
       if (i && (p.size > 1 || parts[i - 1].size > 1)) rows.push({ kind: 'blank', block: bi, box: blk.box });
-      rows.push(...p.rows);
+      for (const row of p.rows) rows.push(row);
     });
   };
 
@@ -1183,33 +1243,7 @@ function layoutRich(plan, written, settings, { gapXh, sizeByBias, typical }) {
 
   // 2. pages: a blank row never opens a page; a heading keeps its next row; a box
   //    that fits on a page is not split
-  const nLines = g.baselines.length, pagesRows = [];
-  let cur = null, line = 0, chainUntil = -1;
-  const chainEnd = (r) => {
-    let e = r;
-    for (;;) {
-      if (rows[e].box !== null && rows[e].kind !== 'break') while (e + 1 < rows.length && rows[e + 1].box === rows[e].box) e++;
-      if (rows[e].trow !== undefined) while (e + 1 < rows.length && rows[e + 1].trow === rows[e].trow) e++;
-      if (!rows[e].keep) return e;
-      let n = e + 1;
-      while (n < rows.length && rows[n].kind === 'blank') n++;
-      if (n >= rows.length || rows[n].kind === 'break') return e;
-      e = n;
-    }
-  };
-  for (let r = 0; r < rows.length; r++) {
-    const row = rows[r];
-    if (row.kind === 'break') { cur = null; continue; }
-    if (r > chainUntil && row.kind !== 'blank' && (row.keep || row.box !== null || row.trow !== undefined)) {
-      let e = chainEnd(r);
-      if (e - r + 1 > nLines && row.keep) { e = r; while (rows[e].keep && e + 1 < rows.length) e++; }
-      if (e - r + 1 <= nLines) { if (cur && line + (e - r + 1) > nLines) cur = null; chainUntil = e; }
-    }
-    if (row.kind === 'blank' && !cur) continue;
-    if (!cur) { cur = []; pagesRows.push(cur); line = 0; }
-    row.page = pagesRows.length - 1; row.line = line; cur.push(row);
-    if (++line >= nLines) cur = null;
-  }
+  const pagesRows = paginate(rows, g.baselines.length);
 
   // 3. ink: words in mm, their strokes split where the ink style changes, then
   //    everything drawn around them

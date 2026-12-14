@@ -318,7 +318,7 @@ check(bad === 0, `fuzz: always a valid model (${bad} bad)`);
 check(lost === 0, `fuzz: Markdown keeps every letter and digit in order (${lost} changed)`);
 check(tables > 100, `fuzz: tables among the cases (${tables})`);
 
-// 13. speed: 40,000 characters
+// 13. speed: 40,000 characters, and 400,000
 const essayBig = (essay + '\n\n').repeat(Math.ceil(40000 / (essay.length + 2))).slice(0, 40000);
 let soup = '';
 while (soup.length < 40000) soup += MD_TOKENS[Math.floor(rnd() * MD_TOKENS.length)];
@@ -336,6 +336,22 @@ for (const [name, t, f] of [['essay', essayBig, 'auto'], ['soup', soup, 'markdow
   for (let k = 0; k < 5; k++) parseMarkup(t, f);
   timing[name] = +((performance.now() - t0) / 5).toFixed(1);
   check(timing[name] < 50, `40,000 characters (${name}) in ${timing[name]} ms`);
+}
+// ... and ten times that: the page mode's field has no length limit (a whole script pasted
+// in).  Read in a worker there, still linear: one reading well under 2 s (a quadratic step
+// would take a hundred times the 40,000 above).
+const ten = (t) => t.repeat(Math.ceil(400000 / t.length)).slice(0, 400000);
+for (const [name, t, f] of [['essay', ten(essay + '\n\n'), 'auto'], ['soup', ten(soup), 'markdown'], ['latex', ten(small.replace(/\\end\{document\}[\s\S]*/, '')), 'latex'],
+  ['items', '- a\n  - b\n'.repeat(40000), 'markdown'], ['table', ten('| Haus | 3,50 € | ==x== |\n'), 'markdown'], ['one_line', ten('*a _b ==c ~~d [e **f '), 'markdown']]) {
+  const t0 = performance.now();
+  const doc = parseMarkup(t, f);
+  const ms = timing[`${name}_400k`] = +(performance.now() - t0).toFixed(1);
+  check(t.length === 400000 && (doc.format === f || f === 'auto') && ms < 2000, `400,000 characters (${name}) in ${ms} ms`);
+}
+{
+  const big = ten(essay + '\n\n'), t0 = performance.now();
+  const f = detectFormat(big), ms = timing.detect_400k = +(performance.now() - t0).toFixed(1);
+  check(f === 'markdown' && ms < 500, `detectFormat: 400,000 characters in ${ms} ms`);
 }
 
 // 14. the cheat sheet

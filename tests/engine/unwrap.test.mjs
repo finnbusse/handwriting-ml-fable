@@ -192,6 +192,10 @@ const onlyJoins = (src, out) => {
   const t0 = performance.now();
   unwrapLines(wrap(Array(150).fill(law).join('\n\n'), 70));
   check(performance.now() - t0 < 200, `40 000 characters in ${(performance.now() - t0).toFixed(1)} ms`);
+  // the page mode's field has no length limit: ten times that, still linear
+  const big = wrap(Array(1500).fill(law).join('\n\n'), 70), t1 = performance.now();
+  const u = unwrapLines(big);
+  check(big.length > 380000 && u.joined > 0 && performance.now() - t1 < 2000, `${Math.round(big.length / 1000)} 000 characters in ${(performance.now() - t1).toFixed(1)} ms`);
   const four = (line) => [line, line, line, line].join('\n');
   const hard = {
     'a run of 100 000 spaces before a letter': four(`a${' '.repeat(100000)}b`),

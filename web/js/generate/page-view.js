@@ -14,6 +14,7 @@ import { lookColors, drawDocumentPage, BOLD } from './render.js';
 import { documentToPDF, pdfFileName } from './pdf.js';
 import { createEnginePool, poolSize, STALL_MS } from './engine-client.js';
 import { createLayouts, FIRST_PIECES } from './pen.js';
+import { PenEntries, bandKey, strokeKey } from './pen-entries.js';
 import { parseMarkup, plainText, detectFormat } from './markup.js';
 import { unwrapLines } from './unwrap.js';
 import { createFormatHelp } from './format-help.js';
@@ -116,10 +117,11 @@ export function createPageView(deps) {
   // A piece the layout flags (a word off the line or far too tall, document.js:
   // preparePiece) gets one more attempt, with a seed derived from its own, and the
   // one with fewer flags is kept.  About 1.5 % of pieces (3 of ~200 test pieces).
+  // after: the first attempt goes in after that many pieces queued (engine-client.js: createEnginePool).
   const RETRY_SALT = 0x2545F491;
-  async function writeChecked(pool, r, i, seed, first) {
+  async function writeChecked(pool, r, i, seed, first, after) {
     const job = { text: r.plan.pieces[i].text, bias: r.bias };
-    const w = preparePiece(await pool.writePiece({ ...job, first, seed }), r.info.xhModel);
+    const w = preparePiece(await pool.writePiece({ ...job, first, after, seed }), r.info.xhModel);
     if (!w.flags.length) return w;
     r.retried = (r.retried || 0) + 1;
     try {
@@ -149,18 +151,38 @@ export function createPageView(deps) {
     P.done.clear();
   }
 
+  // While pieces still arrive, a round starts no sooner than a frame, and no sooner than the
+  // last round took, after that one ended (laying stays set meanwhile): a round of a long
+  // document takes seconds (400 000 characters: 1.5-2 s in Node, about five times that on a
+  // phone), and back to back they kept a core busy for the whole run, beside the engines.
+  // The pen draws only what is settled, so it waits at most that long more; the round after
+  // the last piece is not held back.
+  const FRAME_MS = 16;
+  let pace = 0, roundEnd = -Infinity, roundMs = 0;
+  const pacing = (r) => P.phase === 'writing' && r.done < r.plan.pieces.length;
+
   /** The pieces written so far laid out again with the current paper and size: in the
    *  layout worker (pen.js), one request at a time; asked for again meanwhile, it runs once
-   *  more afterwards with what has come in. */
-  function relayout() {
+   *  more afterwards with what has come in.  now: not held back (the wait is over). */
+  function relayout(now = false) {
     P.stale = false;
     const r = P.run;
     if (!r) { emptyLayout(); flushWaiters(); return; }
-    if (P.laying) { P.again = true; return; }
+    if (P.laying) {
+      P.again = true;
+      // the last piece came while the next round waited its turn: it starts at once
+      if (pace && !pacing(r)) { clearTimeout(pace); pace = 0; P.laying = false; P.again = false; relayout(true); }
+      return;
+    }
     P.laying = true;
-    const asked = P.posted;
-    layouts().layout(r.id, docSettings()).then((res) => {
+    const wait = now || !pacing(r) ? 0 : roundEnd + Math.max(FRAME_MS, roundMs) - performance.now();
+    if (wait > 0) { pace = setTimeout(() => { pace = 0; P.laying = false; P.again = false; relayout(true); }, wait); return; }
+    const asked = P.posted, t0 = performance.now();
+    // writing: with no layout worker left, a big document is laid out again once it is not
+    // (pen.js: direct); a stop, a failed engine and the end of the run each ask again
+    layouts().layout(r.id, docSettings(), { writing: P.phase === 'writing' }).then((res) => {
       P.laying = false;
+      roundEnd = performance.now(); roundMs = roundEnd - t0;
       if (res && r === P.run) applyLayout(r, res, asked);
       if (P.again) { P.again = false; relayout(); } else flushWaiters();
     });
@@ -174,10 +196,12 @@ export function createPageView(deps) {
     // an update shows the document before it until its own letter size is fixed
     if (r.prev && P.view !== r && !res.fixed && P.phase === 'writing') return;
     if (P.view !== r) {
-      if (P.view) P.view.shown = { doc: P.doc, order: P.order, settled: P.settled };   // to go back to if the update is cancelled
+      // shown: the run before is never gone back to (writeRest goes back only to a document
+      // whose update was not shown yet), so it and its layout let go of their memory now
+      if (r.prev) { layouts().drop(r.prev.id); r.prev = null; }
       P.view = r; P.pick = null;
     }
-    const old = P.G || [];
+    const had = !!P.G;          // the pen's entries still hold the document before this one
     P.doc = res.doc; P.order = res.order; P.settled = res.settled; P.G = null;
     for (const [i, stamp] of r.redoNext) {
       // a layout asked for before the new ink reached the worker still holds the old ink
@@ -189,7 +213,7 @@ export function createPageView(deps) {
       // its shown part would vanish until "Fortsetzen"), and the pen goes on after it
       const f = r.pen.frontier, halted = r.halt && P.phase !== 'writing';
       if (!f || i < f.q || (halted && i === f.q)) {
-        r.pen.redo.set(i, new Set(old.filter((e) => e.owner === i && (!f || i < f.q || e.rank < f.k)).map((e) => e.key)));
+        r.pen.redo.set(i, new Set(had ? entries.passedKeys(i, f) : []));
         if (f && i === f.q) r.pen.frontier = { q: i, k: Infinity };
       } else if (i === f.q) r.pen.frontier = { q: i, k: 0 };
     }
@@ -227,29 +251,33 @@ export function createPageView(deps) {
       for (let i = 0; i < p.length; i += step) { if (p[i] < x0) x0 = p[i]; if (p[i] > x1) x1 = p[i]; if (p[i + 1] < y0) y0 = p[i + 1]; if (p[i + 1] > y1) y1 = p[i + 1]; }
       return rect(x0, y0, x1, y1, d);
     };
-    // the exact first, middle and last points: a stroke that moves or changes changes them
-    const sig = (p, step) => { const n = p.length, m = step * Math.floor(n / (2 * step)); return `${n}:${p[0]},${p[1]},${p[m]},${p[m + 1]},${p[n - step]},${p[n - step + 1]}`; };
-    for (const b of page.bands || []) items.push({ band: b, key: `b${b.color}:${sig(b.points, 2)}`, box: extent(b.points, 2, 2) });
+    // keys (pen-entries.js): the exact first, middle and last points, so a stroke that moves
+    // or changes gets another
+    for (const b of page.bands || []) items.push({ band: b, key: bandKey(b), box: extent(b.points, 2, 2) });
     // the box from the points themselves: a word's laid-out box can be narrower than its ink,
     // and a stroke drawn anew only inside a too small box leaves a seam of old ink around it
     page.strokes.forEach((q, i) => {
       if (!q.length) return;
-      const st = page.styles ? page.styles[i] : null;
-      items.push({ i, key: `${st ? `${st.color || ''}${st.bold ? '+' : ''}` : ''}:${sig(q, 3)}`, box: extent(q, 3, pad) });
+      items.push({ i, key: strokeKey(page, i), box: extent(q, 3, pad) });
     });
     return items;
   }
-  // A page's items for one look and width, kept with the page object: the layout worker hands
-  // a page that came out as before back as the same object, and the pen asks every frame.
-  const itemCache = new WeakMap();
+  // A page's items for one look and width, kept for the pages drawn last (the layout worker
+  // hands a page that came out as before back as the same object, and the pen asks every
+  // frame); only these pages have any: a long text scrolled through keeps no items of the
+  // pages far behind.
+  const ITEM_PAGES = 16;
+  const itemCache = new Map();
   function itemsOf(page, o) {
     const tag = `${o.pw}|${o.look.pen}|${o.look.width}`;
     let c = page ? itemCache.get(page) : null;
-    if (c && c.tag === tag) return c;
-    const list = pageItems(page, o), stroke = new Int32Array(page ? page.strokes.length : 0).fill(-1), band = [];
-    list.forEach((it, k) => { if (it.band) band.push(k); else stroke[it.i] = k; });
-    c = { tag, list, stroke, band };
-    if (page) itemCache.set(page, c);
+    if (c && c.tag === tag) { itemCache.delete(page); itemCache.set(page, c); return c; }
+    c = { tag, list: pageItems(page, o) };
+    if (page) {
+      itemCache.delete(page);
+      itemCache.set(page, c);
+      if (itemCache.size > ITEM_PAGES) itemCache.delete(itemCache.keys().next().value);
+    }
     return c;
   }
 
@@ -274,16 +302,20 @@ export function createPageView(deps) {
   // Pages near the viewport (one screen height around it) are drawn; P.done holds the pages
   // whose canvas shows the current document and look, so scrolling past drawn pages runs no
   // drawing at all.
-  const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
+  const frameOf = new WeakMap();      // a page's element -> its index
+  const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((list) => {
     let need = false;
-    for (const e of entries) {
-      const i = P.frames.findIndex((f) => f.wrap === e.target);
-      if (i < 0) continue;
+    for (const e of list) {
+      const i = frameOf.get(e.target);
+      if (i === undefined || !P.frames[i] || P.frames[i].wrap !== e.target) continue;
       if (e.isIntersecting) { P.near.add(i); P.frames[i].seen = ++P.seen; if (!P.done.has(i)) need = true; } else P.near.delete(i);
     }
     if (need) schedule();
   }, { root: el.stage, rootMargin: '100% 0px' }) : null;
 
+  // A page's canvas goes to the painter (in the paint worker: handed over) when it is first
+  // drawn: a long text has many pages that are never drawn at all.
+  let labels = -1;              // the page count the pages' labels say
   function frames(n) {
     while (P.frames.length < n) {
       const wrap = document.createElement('div');
@@ -292,26 +324,47 @@ export function createPageView(deps) {
       canvas.setAttribute('aria-hidden', 'true');
       wrap.append(canvas);
       el.pages.insertBefore(wrap, el.pick);
-      const f = { wrap, canvas, id: `page${P.frames.length}`, key: '', drawn: new Map(), seen: 0 };
-      painter.attach(f.id, canvas);
+      const f = { wrap, canvas, id: `page${P.frames.length}`, key: '', drawn: new Map(), seen: 0, attached: false };
+      frameOf.set(wrap, P.frames.length);
       P.frames.push(f);
       if (io) io.observe(wrap); else P.near.add(P.frames.length - 1);
     }
     while (P.frames.length > n) {
       const f = P.frames.pop();
-      painter.run([{ op: 'free', id: f.id }]);
+      if (f.attached) painter.run([{ op: 'free', id: f.id }]);
       if (io) io.unobserve(f.wrap);
       f.wrap.remove();
       P.near.delete(P.frames.length); P.done.delete(P.frames.length);
       if (P.held && P.held.page >= P.frames.length) P.held = null;
     }
-    P.frames.forEach((f, i) => { const t = `Seite ${i + 1} von ${n}`; if (f.label !== t) { f.label = t; f.wrap.setAttribute('aria-label', t); } });
+    if (labels !== n) { labels = n; P.frames.forEach((f, i) => { const t = `Seite ${i + 1} von ${n}`; if (f.label !== t) { f.label = t; f.wrap.setAttribute('aria-label', t); } }); }
     if (el.empty.parentNode !== P.frames[0].wrap) P.frames[0].wrap.append(el.empty);   // the hint sits in the first page's top margin
   }
 
   function schedule() {
     if (P.raf || !P.visible) return;
     P.raf = requestAnimationFrame((t) => { P.raf = 0; paint(t); });
+  }
+
+  // Whole pages in the paint worker at a time: a page drawn whole takes it 115-150 ms
+  // (Bleistift), and pages flung past would queue up behind each other (and every answer
+  // behind them: paint-worker.js ANSWER_MS).  The others wait for their turn, the nearest
+  // first; a frame's small steps (the pen, new strokes) never wait.  Drawn on the main
+  // thread, a page is drawn when it is asked for, as always.
+  const FLIGHT = 2;
+  const draws = { flight: 0, held: false, waiters: [] };    // whole pages sent, not drawn yet; a page held back
+  const drawsSettled = () => { for (const w of draws.waiters.splice(0)) w(); };
+  function drawn(sent) {
+    draws.flight -= sent;
+    if (!draws.held) return;
+    if (P.visible && P.active) schedule(); else { draws.held = false; drawsSettled(); }
+  }
+  // painted() (view.js) waits for the pages held back too, and for a frame about to draw.  A
+  // hidden tab draws no frame: there it waits for neither (they are drawn once it is shown),
+  // and a wait begun before the tab was hidden ends then.
+  if (painter.pending) {
+    painter.pending(() => (P.visible && P.active && !document.hidden && (draws.held || P.raf) ? new Promise((r) => draws.waiters.push(r)) : null));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) drawsSettled(); });
   }
 
   // ---------- the pen ----------
@@ -323,51 +376,28 @@ export function createPageView(deps) {
   // entry at the frontier is drawn as far as the pen has got (the quick sheet's hold / unhold:
   // the box under it is kept and put back every frame), and nothing is drawn while its pieces
   // can still move (`settled`).  Pieces kept by an update are there at once; a piece written
-  // again after the pen went past it is written by the pen once more (`redo`).
+  // again after the pen went past it is written by the pen once more (`redo`).  The entries
+  // and the pen's place in them: pen-entries.js (P.G: they hold the document shown, null: they
+  // take it anew in the next frame).
 
   const penOf = () => (P.view ? P.view.pen : null);
   const engaged = (pen) => !!pen && (!!pen.frontier || pen.redo.size > 0);
   const penState = (on, kept = null) => ({ frontier: on ? { q: 0, k: 0 } : null, kept, redo: new Map(), used: on, cur: null, last: 0, end: null, v: 0, log: [] });
   const animateOn = () => (P.settings.animate === null ? !reduced.matches : !!P.settings.animate);
 
-  /** The entries of the document in reading order, with what the pen needs of each. */
-  function buildG(o) {
-    const N = o.doc.total, rank = new Int32Array(N + 1), G = [];
-    o.doc.pages.forEach((page, p) => {
-      const ord = P.order[p], c = itemsOf(page, o);
-      if (!ord) return;
-      for (let j = 0; j < ord.length; j += 4) {
-        const i = ord[j], k = i < 0 ? c.band[-1 - i] : c.stroke[i];
-        if (k === undefined || k < 0) continue;
-        const owner = ord[j + 2];
-        G.push({ p, i, k, key: `${p}/${c.list[k].key}`, need: ord[j + 1], owner, pts: ord[j + 3], rank: rank[owner < 0 ? N : owner]++ });
-      }
-    });
-    P.Gppp = o.doc.placed ? G.reduce((a, e) => a + e.pts, 0) / o.doc.placed : 0;
-    return G;
-  }
-
-  const before = (pen, e) => !pen.frontier || e.owner < pen.frontier.q || (e.owner === pen.frontier.q && e.rank < pen.frontier.k);
-  function shownBy(pen, e) {
-    if (pen.frontier && e.need > P.settled) return false;
-    const rd = pen.redo.get(e.owner);
-    if (rd) return rd.has(e.key);
-    return (pen.kept && pen.kept[e.owner] === 1) || before(pen, e);
+  const entries = new PenEntries();
+  /** The entries take the document shown (P.G: they hold it), with the points per piece. */
+  function takeDoc(doc) {
+    entries.update(doc, P.order);
+    P.G = entries;
+    P.Gppp = doc.placed ? entries.total / doc.placed : 0;
   }
   /** The entry the pen writes next: a rewritten piece first, then the one at the frontier;
    *  null where the next one's pieces are not settled (the pen rests) or nothing is left. */
-  function nextEntry(pen) {
-    if (pen.redo.size) for (const e of P.G) { const rd = pen.redo.get(e.owner); if (rd && !rd.has(e.key) && (!pen.frontier || e.need <= P.settled)) return e; }
-    if (!pen.frontier) return null;
-    for (const e of P.G) {
-      if (before(pen, e) || pen.redo.has(e.owner) || (pen.kept && pen.kept[e.owner] === 1)) continue;
-      return e.need <= P.settled ? e : null;
-    }
-    return null;
-  }
+  const nextEntry = (pen) => entries.next(pen, P.settled);
   function pass(pen, e, now) {
     const rd = pen.redo.get(e.owner);
-    if (rd) rd.add(e.key); else pen.frontier = { q: e.owner, k: e.rank + 1 };
+    if (rd) rd.add(e.key); else entries.pass(pen, e);
     if (pen.log.length < LOG_MAX) pen.log.push([e.p, e.i, e.owner, Math.round(now), e.key]);
   }
 
@@ -376,9 +406,9 @@ export function createPageView(deps) {
   function penTick(pen, now) {
     const dt = pen.last && !P.paused ? Math.min(0.1, Math.max(0, (now - pen.last) / 1000)) : 0;
     pen.last = now;
+    entries.sync(pen, P.settled);
     // what is written but not yet on the page, in points
-    let waiting = 0;
-    for (const e of P.G) if (!shownBy(pen, e) && (pen.redo.has(e.owner) || (!pen.frontier || e.need <= P.settled))) waiting += e.pts;
+    let waiting = entries.waiting(pen, P.settled);
     if (pen.cur) waiting -= pen.cur.pos;
     // paused: the stroke on its way is finished and a rewritten piece written, nothing else
     const halt = paused();
@@ -405,7 +435,7 @@ export function createPageView(deps) {
       adv -= left; pen.cur = null;
       pass(pen, e, now);
     }
-    for (const [piece, rd] of pen.redo) if (!P.rewriting.has(piece) && !P.G.some((e) => e.owner === piece && !rd.has(e.key))) pen.redo.delete(piece);
+    entries.redoDone(pen, P.rewriting);
     const e = nextEntry(pen);
     if (!e || !may(e)) {
       pen.cur = null;
@@ -438,7 +468,25 @@ export function createPageView(deps) {
     return { doc, pw, ph: Math.round(pw * PAGE.height / PAGE.width), look: l, colors: lookColors(l), key: [pw, lookKey(l), doc.settings.paper, doc.settings.size].join('#') };
   }
 
+  // Pages whose canvas holds a drawing (f.key set), kept apart so that a frame looks at
+  // these and the ones near the view, not at every page of a long text.
+  const keyed = new Set();
+  function keyedPages() {
+    const out = [];
+    for (const i of keyed) { if (i < P.frames.length && P.frames[i].key) out.push(i); else keyed.delete(i); }
+    return out.sort((a, b) => a - b);
+  }
+  let workMax = 0;              // the most entries the pen looked at in a frame (debug: pen.work)
+
   function paint(now = performance.now()) {
+    draws.held = false;
+    const w0 = entries.work;
+    paintFrame(now);
+    workMax = Math.max(workMax, entries.work - w0);
+    if (!draws.held) drawsSettled();
+  }
+
+  function paintFrame(now) {
     if (!P.visible || !P.active) return;
     if (!P.doc) emptyLayout();
     if (P.stale) relayout();
@@ -447,19 +495,24 @@ export function createPageView(deps) {
     frames(n);
     const o = drawing(doc);
     if (!o) return;
-    const l = o.look;
     // the pen: what each page shows (null: all of it), and the entry on its way
     const pen = penOf();
     let cur = null, shown = null;
     if (engaged(pen)) {
-      const tag = `${o.pw}|${l.pen}|${l.width}`;
-      if (!P.G || P.Gtag !== tag) { P.G = buildG(o); P.Gtag = tag; }
+      if (!P.G) takeDoc(doc);
       cur = penTick(pen, now);
-    }
+    } else if (!P.G && entries.length) entries.clear();     // they would hold an old document
     if (engaged(pen)) {
-      shown = doc.pages.map((page) => new Uint8Array(itemsOf(page, o).list.length));
-      for (const e of P.G) if (shownBy(pen, e)) shown[e.p][e.k] = 1;
-      shown.forEach((s, i) => { const was = P.shown[i]; if (!was || was.length !== s.length || was.some((v, k) => v !== s[k])) P.done.delete(i); });
+      // what the pages near the view and the ones drawn show: any other page is drawn whole
+      // once it comes near (P.done only ever holds drawn pages)
+      shown = new Array(doc.pages.length);
+      const see = (i) => {
+        if (i >= doc.pages.length || shown[i]) return;
+        const s = shown[i] = entries.shown(pen, P.settled, i), was = P.shown[i];
+        if (!was || was.length !== s.length || was.some((v, k) => v !== s[k])) P.done.delete(i);
+      };
+      for (const i of P.near) see(i);
+      for (const i of keyedPages()) see(i);
     } else if (P.shown.length) P.done.clear();
     P.shown = shown || [];
     if (P.finished) { P.finished = false; finished(); }
@@ -469,7 +522,7 @@ export function createPageView(deps) {
     // (a kept page away from the view too: scrolling to it should draw nothing)
     const far = [];
     if (!engaged(pen) && pen && pen.used && P.phase !== 'writing' && !P.rewriting.size) {
-      P.frames.forEach((f, i) => { if (i < n && f.key === o.key && !f.canon) { f.key = ''; P.done.delete(i); if (!P.near.has(i)) far.push(i); } });
+      for (const i of keyedPages()) { const f = P.frames[i]; if (i < n && f.key === o.key && !f.canon) { f.key = ''; P.done.delete(i); if (!P.near.has(i)) far.push(i); } }
     }
     // the pages on the screen first, then the ones about to come into view
     const mid = el.stage.scrollTop + el.stage.clientHeight / 2;
@@ -480,10 +533,18 @@ export function createPageView(deps) {
     const h = P.held;
     const keepHold = h && cur && h.key === cur.e.key && !todo.includes(h.page) && P.frames[h.page] && P.frames[h.page].key === o.key;
     if (h && !keepHold) { if (P.frames[h.page]) steps.push({ op: 'unhold', id: P.frames[h.page].id, keep: false }); P.held = null; }
-    for (const i of todo) steps.push(...drawPage(i, o, shown ? shown[i] : null));
+    // a whole page near the view waits while FLIGHT of them are on their way to the worker
+    const limited = painter.offThread;
+    let sent = 0;
+    for (const i of todo) {
+      if (limited && P.near.has(i) && P.frames[i].key !== o.key && draws.flight + sent >= FLIGHT) { draws.held = true; continue; }
+      const s = drawPage(i, o, shown ? shown[i] : null);
+      if (s.length && s[0].op === 'size') sent++;
+      steps.push(...s);
+    }
     if (cur && P.done.has(cur.e.p) && P.frames[cur.e.p].key === o.key) steps.push(...penSteps(cur, o, keepHold));
     P.cur = cur; P.paintedDoc = doc;
-    painter.run(steps);
+    if (sent) { draws.flight += sent; painter.run(steps, () => drawn(sent)); } else painter.run(steps);
     keep();
     el.empty.hidden = !!(P.run && doc.placed) || P.phase === 'writing';
     placeMarks();
@@ -557,6 +618,8 @@ export function createPageView(deps) {
     const steps = [];
     // canon: the canvas is the page drawn whole (bands, then the strokes in their order)
     if (fresh) {
+      if (!f.attached) { painter.attach(f.id, f.canvas); f.attached = true; }
+      keyed.add(i);
       // cleared first: the paper ends inside the last device row (297 mm at 663 px: 937.7
       // rows), and paper drawn over paper leaves that row darker than paper drawn once
       steps.push({ op: 'size', id: f.id, w: o.pw, h: o.ph }, { op: 'clear', id: f.id }, { op: 'page', id: f.id, doc: paper, scale, look: o.look, colors: o.colors });
@@ -584,7 +647,7 @@ export function createPageView(deps) {
   /** Pages that scrolled away keep their canvas, KEEP_PAGES in all, the ones seen last
    *  first; the others give their memory back. */
   function keep() {
-    const kept = P.frames.map((f, i) => ({ f, i })).filter(({ f }) => f.key);
+    const kept = keyedPages().map((i) => ({ f: P.frames[i], i }));
     if (kept.length <= KEEP_PAGES) return;
     kept.sort((a, b) => (P.near.has(b.i) - P.near.has(a.i)) || b.f.seen - a.f.seen);
     for (const { f, i } of kept.slice(KEEP_PAGES)) {
@@ -617,7 +680,7 @@ export function createPageView(deps) {
   }
 
   /** Redraw everything (look, width or theme changed). */
-  function redraw() { P.done.clear(); schedule(); }
+  function redraw() { P.done.clear(); schedule(); pdfFresh(); }
 
   // The writer scrolling by hand lets go of the following, and the view takes it up again once
   // the line being written is back in view and the hand is off the page: whoever scrolls down
@@ -900,7 +963,8 @@ export function createPageView(deps) {
     try {
       const w = await writeChecked(pool, r, i, pieceSeed(r.seed, i, ver), true);
       if (r === P.run && r.version[i] === ver) {
-        r.written[i] = w; r.done = r.written.filter(Boolean).length;
+        if (!r.written[i]) r.done++;                          // done: the pieces written, counted as they come
+        r.written[i] = w;
         layouts().piece(r.id, i, w);
         if (animateOn()) r.redoNext.set(i, ++P.posted);       // the pen writes the new ink, once it is laid out
         relayout();
@@ -953,7 +1017,65 @@ export function createPageView(deps) {
   async function write(anew = false) {
     if (running) return;
     running = true;
-    try { await run(anew); } finally { running = false; }
+    try { await run(anew); } catch (e) { stopped(e); } finally { running = false; }
+  }
+
+  /** Something threw on the way (the parse or the plan of an odd text, a worker that would
+   *  not take the plan): the note and Diagnose say so, and the button works again instead of
+   *  doing nothing.  What is written stays; a run that had not begun is not paused. */
+  function stopped(e) {
+    console.error(e);
+    diagNote('Fehler', `Schreiben (Seite): ${e && e.message ? `${e.name || 'Error'}: ${e.message}` : String(e)}`);
+    if (P.phase === 'writing') {
+      const r = P.run;
+      ++token;                   // whatever of it is still on its way is not taken any more
+      clearTimeout(stallTimer);
+      P.stalled = false;
+      if (P.pool) P.pool.cancel();
+      if (r) {
+        r.cancelled = true;
+        // a document shown with pieces missing (a "Fortsetzen" that threw) stays paused
+        r.halt = P.view === r && r.done > 0 && r.done < r.plan.pieces.length;
+        // an update not shown yet: the document before stays as it was
+        if (r.prev && P.view !== r) { try { layouts().drop(r.id); } catch (_) { /* gone with it */ } P.run = r.prev; }
+      }
+      P.phase = 'idle';
+      unfollow();
+    }
+    letSleep();
+    note('Beim Schreiben ist etwas schiefgegangen. Bitte versuch es noch einmal.');
+    try { sync(); schedule(); } catch (e2) { console.error(e2); }
+    idleCheck();
+  }
+
+  // The screen stays on while the engines write (where the browser can keep it on): a long
+  // text takes hours, and a phone whose screen goes dark puts the page to sleep with its
+  // engines.  Hidden, the browser lets the lock go; shown again while writing, it is asked
+  // for again.  Released once nothing is written (done, paused, stopped).  Never throws:
+  // without it, or refused (battery saver), the text is written all the same.
+  let wake = null, waking = false, wakeHooked = false;
+  function stayAwake() {
+    try {
+      if (!wakeHooked) {
+        wakeHooked = true;
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') stayAwake(); });
+      }
+      if (P.phase !== 'writing' || waking || (wake && !wake.released) || document.visibilityState !== 'visible') return;
+      const lock = typeof navigator !== 'undefined' && navigator.wakeLock;
+      if (!lock || typeof lock.request !== 'function') return;
+      waking = true;
+      Promise.resolve().then(() => lock.request('screen')).then((s) => {
+        waking = false;
+        if (!s) return;
+        if (P.phase === 'writing') wake = s;
+        else Promise.resolve().then(() => s.release()).catch(() => {});   // done meanwhile
+      }, () => { waking = false; });
+    } catch (_) { waking = false; }
+  }
+  function letSleep() {
+    const s = wake;
+    wake = null;
+    if (s && !s.released) Promise.resolve().then(() => s.release()).catch(() => {});
   }
 
   async function run(anew) {
@@ -1007,6 +1129,7 @@ export function createPageView(deps) {
     const r = P.run;
     P.spot = null;
     P.phase = 'writing'; followOn();
+    stayAwake();
     sync();
     // the rest in a task of its own: the parse and the plan of a five-page document take
     // 24 and 21 ms the first time (CPU slowed 4x), and with what follows they held the page
@@ -1019,8 +1142,10 @@ export function createPageView(deps) {
       el.stage.scrollTop = 0;
     }
     schedule();
-    layouts().start(r.id, plan, { gapXh: m.info.gapXh, sizeByBias: r.sizeByBias }, kept ? { from: prev.id, map } : {});
+    // the document before goes first: it is not shown any more, and it does not stay behind
+    // in the layout if the start fails (stopped)
     if (prev && !kept) layouts().drop(prev.id);
+    layouts().start(r.id, plan, { gapXh: m.info.gapXh, sizeByBias: r.sizeByBias }, kept ? { from: prev.id, map } : {});
     relayout();
     await writeRest(r, pool, mine);
   }
@@ -1038,23 +1163,52 @@ export function createPageView(deps) {
     // measured on the ones written now)
     Object.assign(r, { token: mine, halt: false, cancelled: false, dropped: false, start: performance.now(), kept: r.done, asked: 0, workers: pool.size });
     P.phase = 'writing'; followOn();
+    stayAwake();
     sync();
     schedule();
     await writeRest(r, pool, mine);
   }
 
+  // A piece that failed twice (the pool tried it on a second engine and replaced a dead one)
+  // goes back once into the queue, with its seed: when it comes, its ink is the ink it would
+  // have had.  It goes in a few pieces on (AGAIN_AFTER pieces an engine), not at the end: the
+  // pages and the pen stop at the first piece missing (pen.js: settledPieces), and at the end
+  // of a long text they would stand there for hours while the count went on.  The note says
+  // so at once.  Failing again, the run pauses at once, for the same reason (before, it went
+  // on with the other pieces and paused only once they were all written).
+  const AGAIN_NOTE = 'Ein paar Wörter haben nicht geklappt. Ich versuche sie gleich noch einmal.';
+  const AGAIN_AFTER = 2;
+
   /** The pieces of run r not written yet go to the engines; what is the case afterwards: a
    *  finished document, or a paused one (stopped, or an engine failed). */
   async function writeRest(r, pool, mine) {
     const jobs = [];
+    const attempt = (i, after) => writeChecked(pool, r, i, pieceSeed(r.seed, i, 0), false, after);
+    const current = () => mine === token && r === P.run && !r.cancelled;
+    r.again = 0;                  // pieces put back into the queue, still on their way
+    const settle = () => { if (--r.again === 0 && P.message === AGAIN_NOTE) note(''); };
     r.plan.pieces.forEach((p, i) => {
       if (r.written[i] || r.cancelled) return;
       r.asked++;
-      jobs.push(writeChecked(pool, r, i, pieceSeed(r.seed, i, 0), false).then((w) => {
+      jobs.push(attempt(i).catch((e) => {
+        if ((e && e.cancelled) || !current() || !pool.size) throw e;
+        console.error(e);
+        diagNote('Schreiben', `ein Stück ging zweimal nicht (${(e && e.message) || e}), es kommt gleich noch einmal (Seite)`);
+        r.again++;
+        note(AGAIN_NOTE);
+        return attempt(i, AGAIN_AFTER * pool.size).then((w) => { settle(); return w; }, (e2) => {
+          // failing again: paused now, with what is written so far (below: failed; its note
+          // takes the place of this one)
+          if (!(e2 && e2.cancelled) && current()) { r.again--; pool.cancel(); } else settle();
+          throw e2;
+        });
+      }).then((w) => {
         if (mine === token) watchStall(mine, pool);
         if (r !== P.run || r.version[i]) return;            // replaced meanwhile by a rewrite
+        // done: the pieces written, counted as they come (counting them all again for every
+        // piece took 4.3 s over a run of 400 000 characters)
+        if (!r.written[i]) r.done++;
         r.written[i] = w;
-        r.done = r.written.filter(Boolean).length;
         layouts().piece(r.id, i, w);
         // laid out once per frame, not once per piece, and in the layout worker: a five-page
         // document takes 14-23 ms (Node) to lay out, and 3-4 engines often finish within the
@@ -1088,6 +1242,7 @@ export function createPageView(deps) {
         if (r.prev.shown) { ({ doc: P.doc, order: P.order, settled: P.settled } = r.prev.shown); P.G = null; P.done.clear(); }
       }
       P.phase = 'idle';
+      letSleep();
       unfollow();
       P.stale = true;
       relayout();
@@ -1097,9 +1252,10 @@ export function createPageView(deps) {
       return;
     }
     if (failed) {
-      // A piece failed twice (the pool already retried it and replaced dead engines):
-      // stop, and start the next run with fresh engines.
+      // A piece failed twice, and again once put back (the pool already retried it and
+      // replaced dead engines): stop, and start the next run with fresh engines.
       console.error(failed.reason);
+      diagNote('Schreiben', `ein Stück ging auch beim neuen Versuch nicht (${(failed.reason && failed.reason.message) || failed.reason}), angehalten (Seite)`);
       pool.terminate();
       if (P.pool === pool) { P.pool = null; P.poolSha = null; }
       note('Beim Schreiben ist etwas schiefgegangen. Was bis dahin geschrieben ist, bleibt stehen.');
@@ -1109,6 +1265,7 @@ export function createPageView(deps) {
     if (r.prev) { layouts().drop(r.prev.id); r.prev = null; }
     r.ms = performance.now() - r.start;
     P.phase = 'idle';
+    letSleep();
     // with the pen, the view follows it to its end; stopped or failed: is the paint worker
     // still answering?  (paint-worker.js: ask)
     if (!engaged(r.pen)) { unfollow(); setTimeout(failed || r.cancelled ? () => painter.flush() : checkArrival, 300); }
@@ -1124,7 +1281,8 @@ export function createPageView(deps) {
    *  "Anhalten" is the way out. */
   function watchStall(mine, pool, wait = limit('stall', STALL_MS)) {
     clearTimeout(stallTimer);
-    if (P.stalled) { P.stalled = false; note(''); }
+    // the note before the stall comes back (a piece put back still on its way: writeRest)
+    if (P.stalled) { P.stalled = false; note(P.run && P.run.again > 0 ? AGAIN_NOTE : ''); }
     stallTimer = setTimeout(() => {
       if (mine !== token || P.phase !== 'writing') return;
       const quiet = Date.now() - pool.heard;
@@ -1182,7 +1340,7 @@ export function createPageView(deps) {
     if (el.now) el.now.hidden = !(engaged(pen) && pen.frontier && P.settled > 0);
     const pages = doc ? doc.pages.length : 0;
     const canSave = !writing && pages > 0 && !!r && doc.placed > 0;
-    el.pdf.disabled = !canSave; el.share.disabled = !canSave;
+    pdfTools(canSave);
     el.busy.hidden = !writing;
     el.bar.hidden = !writing;
     let info = '';
@@ -1196,8 +1354,12 @@ export function createPageView(deps) {
       const fresh = r.done - r.kept;
       if (fresh >= Math.min(r.asked, r.workers) && fresh > 0 && r.done < total) {
         const s = ((performance.now() - r.start) / fresh) * (total - r.done) / 1000;
+        // from 75 minutes on in hours, in the words of the training's time left (training/state.js:
+        // duration): a long text takes hours, and "noch etwa 390 Min." says little
+        const min = s / 60;
+        const left = min < 75 ? `${Math.max(1, Math.round(min))} Min.` : min < 105 ? 'eineinhalb Stunden' : min < 150 ? 'zwei Stunden' : `${Math.round(min / 60)} Stunden`;
         if (s < 50) parts.push([' · noch unter 1 Min.', true]);
-        else parts.push([' · noch ', true], ['etwa ', false], [`${Math.max(1, Math.round(s / 60))} Min.`, true]);
+        else parts.push([' · noch ', true], ['etwa ', false], [left, true]);
       }
       el.busyText.replaceChildren(...parts.map(([t, short]) => { const e = document.createElement('span'); e.textContent = t; if (!short) e.className = 'pg-long'; return e; }));
       el.fill.style.width = `${(100 * r.done) / total}%`;
@@ -1225,31 +1387,140 @@ export function createPageView(deps) {
     return chars.length > 60 ? `${chars.slice(0, 59).join('')}…` : line;
   }
 
-  async function pdfFile() {
-    await laidOut();             // the last piece may still be on its way back from the layout
-    const date = new Date();
-    const blob = await documentToPDF(P.doc, { look: look(), title: title(), date, textLayer: P.settings.textLayer });
-    return { blob, name: pdfFileName(date) };
+  // One PDF at a time: it is made page by page (pdf.js), the tool tapped counts the pages,
+  // both tools wait meanwhile (and a tap then does nothing).  The file is kept for the
+  // document, look, text layer and title it was made of, so "Teilen" after "PDF herunterladen"
+  // (or the tap after a slow build) does not make it again; a newer document lets it go.
+  // Sharing needs the tap's activation, which Chromium keeps for about 5 s: a longer build (a
+  // 40 000-character Füller text took 7 s on a desktop, a phone is about four times slower)
+  // does not share but turns "Teilen" into "PDF teilen", which shares the file at the next
+  // tap.  Chromium also shares at most 50 MB of files (an A4 page is 330-490 KB of PDF): a
+  // larger file is not offered, the note says so and points to the download.
+  const SHARE_MAX = 50 * 1024 * 1024;
+  function pdfState() { return P.pdf || (P.pdf = { build: null, file: null, ready: false }); }
+  /** What the file depends on besides the document and its title. */
+  function pdfKind() { return JSON.stringify([look(), P.settings.textLayer]); }
+  /** The document a kept file was made of, without keeping that document alive. */
+  function held(doc) { return typeof WeakRef === 'function' ? new WeakRef(doc) : { deref: () => doc }; }
+
+  /** A PDF tool's words: its own (long null), or a state ("PDF … 3 / 40", "PDF teilen") with a
+   *  short form for a phone, where the tools show little more than their icons. */
+  function toolSays(btn, long, short = long) {
+    let state = [...btn.children].filter((c) => c.dataset.state);
+    if (long == null) {
+      for (const c of state) c.remove();
+      for (const c of btn.children) if (c.matches('.pg-long, .pg-short')) c.hidden = false;
+      if ('label' in btn.dataset) { if (btn.dataset.label) btn.setAttribute('aria-label', btn.dataset.label); else btn.removeAttribute('aria-label'); delete btn.dataset.label; }
+      return;
+    }
+    if (!state.length) {
+      if (!('label' in btn.dataset)) btn.dataset.label = btn.getAttribute('aria-label') || '';
+      for (const c of btn.children) if (c.matches('.pg-long, .pg-short')) c.hidden = true;
+      state = ['pg-long', 'pg-short'].map((cls) => Object.assign(document.createElement('span'), { className: cls }));
+      for (const c of state) { c.dataset.state = '1'; btn.append(c); }
+    }
+    state[0].textContent = long; state[1].textContent = short;
+    btn.setAttribute('aria-label', long);
+  }
+
+  /** The PDF tools as sync() leaves them: off while nothing can be saved or a PDF is being
+   *  made. */
+  function pdfTools(canSave) {
+    pdfFresh();
+    el.pdf.disabled = el.share.disabled = !canSave || !!pdfState().build;
+  }
+
+  /** A file kept for another document, look or text layer goes, and "PDF teilen" with any
+   *  file gone (the tap it asks for would make a new one) or while the pages are written anew
+   *  (sync(); redraw(), which a new look calls; the text layer's switch). */
+  function pdfFresh() {
+    const st = pdfState(), f = st.file;
+    if (f && (f.doc.deref() !== P.doc || f.kind !== pdfKind())) st.file = null;
+    if (st.ready && (!st.file || P.phase === 'writing')) shareReady(false);
+  }
+
+  /** The PDF of the document shown: the file kept when it is of the same document, look, text
+   *  layer and title, else made now.  btn: the tool tapped, which counts the pages. */
+  function pdfFile(btn) {
+    const st = pdfState();
+    if (st.build) return st.build;
+    st.build = Promise.resolve().then(async () => {
+      await laidOut();             // the last piece may still be on its way back from the layout
+      const doc = P.doc, kind = pdfKind(), name = title(), kept = st.file;
+      if (kept && kept.doc.deref() === doc && kept.kind === kind && kept.title === name) return kept;
+      st.file = null;              // gone before the next one is made
+      const date = new Date();
+      const blob = await documentToPDF(doc, {
+        look: look(), title: name, date, textLayer: P.settings.textLayer,
+        onPage: (k, n) => toolSays(btn, `PDF … ${k} / ${n}`, `${k} / ${n}`),
+      });
+      st.file = { doc: held(doc), kind, title: name, blob, name: pdfFileName(date) };
+      return st.file;
+    }).finally(() => { st.build = null; toolSays(btn, null); sync(); });
+    if (btn === el.share) st.ready = false;      // its words now count the pages
+    toolSays(btn, 'PDF …', '…');
+    el.pdf.disabled = el.share.disabled = true;
+    return st.build;
   }
 
   async function downloadPdf() {
-    if (!P.doc || !P.doc.placed || P.phase === 'writing') return;
+    if (!P.doc || !P.doc.placed || P.phase === 'writing' || pdfState().build) return;   // a tap while a PDF is made: nothing more
     try {
-      const { blob, name } = await pdfFile();
+      const { blob, name } = await pdfFile(el.pdf);
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = name;
       document.body.append(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      // a large file may be saved late (a download sheet that asks first): its address stays a minute
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     } catch (e) { console.error(e); if (deps.toast) deps.toast('Das PDF konnte nicht erstellt werden.'); }
   }
 
+  /** "Teilen" as "PDF teilen" (on): the file is ready, the next tap shares it. */
+  function shareReady(on) {
+    const st = pdfState();
+    if (st.ready === on) return;
+    st.ready = on;
+    toolSays(el.share, on ? 'PDF teilen' : null);
+  }
+
+  /** A file made after the tap's activation ran out: "PDF teilen" shares it at the next tap,
+   *  if it is still the file of what is shown (the document, look or text layer may have
+   *  changed meanwhile, or the pages are being written anew: the next tap makes it anew). */
+  function shareLater(f) {
+    pdfFresh();
+    if (pdfState().file === f && P.phase !== 'writing') {
+      shareReady(true);
+      if (deps.toast) deps.toast('Das PDF ist fertig. Zum Teilen „PDF teilen“ antippen.', 6000);
+    } else if (deps.toast) deps.toast('Die Seite hat sich geändert, während das PDF entstand. Zum Teilen noch einmal „Teilen“ antippen.', 6000);
+  }
+
   async function sharePdf() {
-    if (!P.doc || !P.doc.placed || P.phase === 'writing') return;
+    if (!P.doc || !P.doc.placed || P.phase === 'writing' || pdfState().build) return;   // a tap while a PDF is made: nothing more
+    const tapped = performance.now();
+    let f;
+    try { f = await pdfFile(el.share); } catch (e) { console.error(e); if (deps.toast) deps.toast('Das PDF konnte nicht erstellt werden.'); return; }
+    shareReady(false);
+    if (f.blob.size > limit('shareBytes', SHARE_MAX)) {
+      const mb = f.blob.size / 1048576;
+      const size = mb < 1 ? `${Math.ceil(f.blob.size / 1024)} KB` : `${mb < 10 ? mb.toLocaleString('de-DE', { maximumFractionDigits: 1 }) : Math.round(mb)} MB`;
+      const text = `Das PDF ist mit ${size} zu groß zum Teilen. Herunterladen geht immer.`;
+      note(text);
+      if (deps.toast) deps.toast(text, 6000);
+      return;
+    }
+    // the tap's activation has run out while the file was made: the next tap shares it
+    const ua = navigator.userActivation;
+    if (ua && !ua.isActive) { shareLater(f); return; }
     try {
-      const { blob, name } = await pdfFile();
-      await navigator.share({ files: [new File([blob], name, { type: 'application/pdf' })], title: title() });
-    } catch (e) { if (e && e.name !== 'AbortError') { console.error(e); if (deps.toast) deps.toast('Teilen hat nicht geklappt. Herunterladen geht immer.'); } }
+      await navigator.share({ files: [new File([f.blob], f.name, { type: 'application/pdf' })], title: f.title });
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;        // the share sheet was closed
+      // a browser that does not say whether the tap still counts: refused after a long build
+      if (e && e.name === 'NotAllowedError' && !ua && performance.now() - tapped > 1000) { shareLater(f); return; }
+      console.error(e);
+      if (deps.toast) deps.toast('Teilen hat nicht geklappt. Herunterladen geht immer.');
+    }
   }
 
   const canShareFiles = () => {
@@ -1278,30 +1549,92 @@ export function createPageView(deps) {
     schedule();
   }
 
+  // The field has no length limit.  A text longer than this is long: it is not laid out
+  // whole to size the field, and its format is read beside the page (detect).
+  const LONG_TEXT = 20000;
+  // Spell checking reads a very long text again and again: off above this, on again below.
+  const SPELL_MAX = 100000;
+  const spell = () => { const on = el.text.value.length <= SPELL_MAX; if (el.text.spellcheck !== on) el.text.spellcheck = on; };
+  // Beside the pages the field fills its column whatever height it is given (styles.css:
+  // height auto !important), so there is nothing to measure.  A long text stands at the
+  // field's highest anyway (its max-height, or the large field's own height), and is not
+  // laid out whole only to learn that.
+  const wideField = matchMedia('(min-width: 900px)');
   function autosize() {
-    if (!P.visible || !P.active) return;
+    if (!P.visible || !P.active || wideField.matches) return;
+    if (el.text.value.length > LONG_TEXT) { el.text.style.height = '10000px'; return; }
     el.text.style.height = 'auto';
     el.text.style.height = `${el.text.scrollHeight + 2}px`;
   }
 
   // Beside the counter: the format the text will be read as ("Markdown", "LaTeX"; nothing
-  // for a plain text or the choice 'text'), read again a moment after typing stops.
-  let detectTimer = null;
+  // for a plain text or the choice 'text'), read again a moment after typing stops.  The
+  // answer is kept with the text and the settings it was read for: the same again costs
+  // nothing.  A long text is read beside the page (format-worker.js, the same reading as
+  // source()), so that no pause in typing holds the page (400 000 characters: half a second
+  // on a slow phone); an answer that comes after the text or the settings changed is kept
+  // but not shown.  Without the worker it is read here, once the page is idle.
+  let detectTimer = null, detected = null, reader = null;
+  const detectShow = (f) => { el.detected.textContent = FORMAT_NAMES[f] || ''; };
+  const detectNow = (q) => el.text.value === q.text && P.settings.format === q.format && P.settings.unwrap === q.unwrap;
   function detect() {
     clearTimeout(detectTimer);
     if (!el.detected) return;
-    const text = String(el.text.value || '');
-    const f = text.trim() ? source(text).format : 'text';
-    el.detected.textContent = FORMAT_NAMES[f] || '';
+    const q = { text: String(el.text.value || ''), format: P.settings.format, unwrap: P.settings.unwrap };
+    if (detected && detected.text === q.text && detected.format === q.format && detected.unwrap === q.unwrap) { detectShow(detected.f); return; }
+    if (q.text.length > LONG_TEXT) { readFar(q); return; }
+    const f = q.text.trim() ? source(q.text).format : 'text';
+    detected = { ...q, f };
+    detectShow(f);
   }
-  // a long text waits longer: one parse of 40 000 characters takes 42 ms (Node)
+  function readAnswer(q, f) {
+    detected = { ...q, f };
+    if (detectNow(q)) detectShow(f);
+  }
+  const whenIdle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 2000 }) : setTimeout(fn, 50));
+  function readHere(q) { whenIdle(() => { if (detectNow(q)) readAnswer(q, q.text.trim() ? source(q.text).format : 'text'); }); }
+  // one question at a time in the worker; of those asked meanwhile only the newest waits
+  function readFar(q) {
+    if (reader === null) {
+      try {
+        const worker = new Worker(new URL('./format-worker.js', import.meta.url), { type: 'module' });
+        const r = reader = { worker, busy: null, next: null };
+        const fail = (e) => {
+          if (e && e.preventDefault) e.preventDefault();
+          worker.onmessage = worker.onerror = worker.onmessageerror = null;
+          worker.terminate();
+          reader = false;
+          for (const x of [r.busy, r.next]) if (x) readHere(x);
+        };
+        worker.onmessage = (e) => {
+          const x = r.busy, f = e.data && e.data.format;
+          r.busy = null;
+          if (x) { if (typeof f === 'string') readAnswer(x, f); else readHere(x); }
+          readNext();
+        };
+        worker.onerror = fail;
+        worker.onmessageerror = fail;
+      } catch (_) { reader = false; }
+    }
+    if (!reader) { readHere(q); return; }
+    reader.next = q;
+    readNext();
+  }
+  function readNext() {
+    if (!reader || reader.busy || !reader.next) return;
+    reader.busy = reader.next; reader.next = null;
+    reader.worker.postMessage(reader.busy);
+  }
+  // a longer text waits longer: one reading of 40 000 characters takes about 10 ms (Node),
+  // of 400 000 about 100 ms, there in the worker
   const detectSoon = () => { clearTimeout(detectTimer); detectTimer = setTimeout(detect, el.text.value.length > 5000 ? 1000 : 250); };
 
   async function init() {
     try {
       const v = await store.kvGet('page', null);
       if (v && typeof v === 'object') {
-        if (typeof v.text === 'string') el.text.value = v.text;
+        // (spell checking set first: a long text is not read by it at all)
+        if (typeof v.text === 'string') { el.text.spellcheck = v.text.length <= SPELL_MAX; el.text.value = v.text; }
         if (DOC_PAPERS.includes(v.paper)) P.settings.paper = v.paper;
         if (DOC_SIZES.includes(v.size)) P.settings.size = v.size;
         P.settings.textLayer = v.textLayer !== false;
@@ -1310,12 +1643,15 @@ export function createPageView(deps) {
         if (typeof v.animate === 'boolean') P.settings.animate = v.animate;
       }
     } catch (_) { /* defaults */ }
-    const editor = createEditor({ text: el.text, root: $('gen'), format: () => (P.settings.format === 'auto' ? detectFormat(el.text.value) : P.settings.format) });
+    // the editor asks at every Enter, Tab and tool: the same text is looked at once
+    let seen = null;
+    const textFormat = () => { const t = el.text.value; if (!seen || seen.t !== t) seen = { t, f: detectFormat(t) }; return seen.f; };
+    const editor = createEditor({ text: el.text, root: $('gen'), format: () => (P.settings.format === 'auto' ? textFormat() : P.settings.format), note });
     const help = createFormatHelp({
       text: el.text,
       getFormat: () => P.settings.format,
       setFormat: (f) => { if (FORMATS.includes(f)) { P.settings.format = f; save(); detect(); editor.refresh(); sync(); } },
-      onText: () => { autosize(); save(); detect(); sync(); },
+      onText: () => { spell(); autosize(); save(); detect(); sync(); },
     });
     help.refresh();
     detect();
@@ -1336,12 +1672,23 @@ export function createPageView(deps) {
     // "Anhalten" takes the place of "Fortsetzen": the second click of a double tap is not a pause
     el.cancel.addEventListener('click', (e) => { if (e.detail < 2) cancel(); });
     el.text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); write(); } });
-    // maxlength cuts a long paste without a word: say so
-    el.text.addEventListener('input', () => { note(el.text.maxLength > 0 && el.text.value.length >= el.text.maxLength ? `Der Text ist auf ${el.text.maxLength.toLocaleString('de-DE')} Zeichen gekürzt.` : ''); autosize(); save(); detectSoon(); sync(); });
+    // Typing clears the message.  One edit of many lines can fire an input event per line,
+    // all in one task (Chromium does, for a multi-line text a keyboard puts in: 1 800 events
+    // for 100 000 characters): the field is sized and the buttons set at the first and once
+    // more after the last, not at each (each of them reads the whole text).
+    let inputLater = 0, inputMore = false;
+    const afterInput = () => { spell(); autosize(); detectSoon(); sync(); };
+    el.text.addEventListener('input', () => {
+      note('');
+      save();
+      if (inputLater) { inputMore = true; return; }
+      afterInput();
+      inputLater = setTimeout(() => { inputLater = 0; if (inputMore) { inputMore = false; afterInput(); } });
+    });
     el.pdf.addEventListener('click', downloadPdf);
     el.share.addEventListener('click', sharePdf);
     el.redo.addEventListener('click', rewrite);
-    el.textLayer.addEventListener('change', () => { P.settings.textLayer = el.textLayer.checked; save(); });
+    el.textLayer.addEventListener('change', () => { P.settings.textLayer = el.textLayer.checked; save(); pdfFresh(); });
     if (el.unwrap) el.unwrap.addEventListener('change', () => { P.settings.unwrap = el.unwrap.checked; save(); detect(); });
     // A tap is a short press that hardly moves (a scroll with the finger is not a tap); a
     // second finger makes it a pinch, and a finger lifted just after a pinch is no tap either.
@@ -1382,7 +1729,10 @@ export function createPageView(deps) {
     // shown: the document of the last frame drawn (a newer layout may have come since)
     let doc = shown && P.paintedDoc ? P.paintedDoc : P.doc;
     const base = doc;
-    const vis = shown && P.shown[i];
+    let vis = shown && P.shown[i];
+    // a page the last frame did not look at (far from the view, not drawn): what it shows now
+    const pen = penOf();
+    if (shown && !vis && i < P.shown.length && P.G && P.paintedDoc === P.doc && engaged(pen)) vis = entries.shown(pen, P.settled, i);
     if (vis && doc.pages[i]) {
       const page = doc.pages[i], list = itemsOf(page, { doc, pw, ph: c.height, look: l }).list.filter((_, k) => vis[k]);
       const st = list.filter((it) => !it.band);
@@ -1421,7 +1771,15 @@ export function createPageView(deps) {
           return {
             engaged: engaged(pen), used: !!(pen && pen.used), frontier: pen && pen.frontier ? { ...pen.frontier } : null, settled: P.settled,
             log: pen ? pen.log.slice() : [], cur: P.cur ? [P.cur.e.p, P.cur.e.i, Math.floor(P.cur.pos)] : null,
-            order: d && pen && drawing(d) ? buildG(drawing(d)).map((e) => [e.p, e.i, e.owner, e.need, shownBy(pen, e) ? 1 : 0, e.key]) : [],
+            order: d && pen && drawing(d) ? (() => {
+              const all = new PenEntries(), out = [];
+              all.update(d, P.order);
+              P.Gppp = d.placed ? all.total / d.placed : 0;
+              for (let j = 0; j < all.length; j++) out.push([all.P[j], all.I[j], all.O[j], all.need[j], all.shownBy(pen, j, P.settled) ? 1 : 0, all.key(j)]);
+              return out;
+            })() : [],
+            // the most entries the pen looked at in one frame since the last call
+            work: (() => { const w = workMax; workMax = 0; return w; })(), entries: entries.length,
             showing: P.view === r, follow: P.follow, asked: r ? r.asked : 0, kept: r ? r.kept : 0, label: el.write.textContent, now: !el.now.hidden,
             paused: paused(), stop: el.cancel.hidden ? null : el.cancel.textContent.trim(), restart: el.restart ? !el.restart.hidden : false,
             canon: P.frames.map((f) => !!f.canon), live: !el.live.hidden, liveDir: el.live.dataset.dir || null,

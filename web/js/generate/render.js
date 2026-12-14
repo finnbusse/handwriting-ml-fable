@@ -124,10 +124,11 @@ function penSamples(line) {
 }
 
 const sampleCache = new WeakMap();
-/** ink.js samples for every stroke of a word (cached per word array: they never change). */
-function wordSamples(points) {
+/** ink.js samples for every stroke of a word (cached per word array: they never change;
+ *  cache false: worked out and not kept, for words drawn once, as the PDF's). */
+function wordSamples(points, cache = true) {
   let out = sampleCache.get(points);
-  if (!out) { out = toPolylines(points).map(penSamples); sampleCache.set(points, out); }
+  if (!out) { out = toPolylines(points).map(penSamples); if (cache) sampleCache.set(points, out); }
   return out;
 }
 
@@ -369,11 +370,12 @@ export const FUELLER_LEVELS = 12;     // Füller: width steps between 0.4x and 1
  * units), grouped by width or tone level: [{ key, runs: [{ dot, pts: [[x, y], ...] }] }],
  * keys ascending.  A run with `dot` starts a stroke (exporters mark it with a tiny
  * segment so that a one-point stroke still shows).  SVG and PDF export share this.
+ * o.cache false: the samples of the words are not kept (the same numbers).
  */
-export function penGroups(strokes, look) {
+export function penGroups(strokes, look, { cache = true } = {}) {
   const groups = new Map();    // level -> runs
   for (const points of strokes) {
-    for (const s of wordSamples(points)) {
+    for (const s of wordSamples(points, cache)) {
       let pe = 0, prev = null, run = null;
       for (let i = 0; i < s.x.length; i++) {
         pe = smoothPressure(pe, s, i);
@@ -482,14 +484,18 @@ export function toCanvas(page, { scale = 24, look = DEFAULT_LOOK, paper = true, 
 
 const nominal = new WeakMap();
 /** A document word array (mm) in the x-heights of the page (mm / xh), so that the
- *  pens' speed and width rules see the same units as on the quick sheet (cached). */
-export function docWordXh(points, xh) {
+ *  pens' speed and width rules see the same units as on the quick sheet (cached;
+ *  o.cache false: a fresh copy that is not kept, with the same numbers.  The caches live
+ *  as long as the document: a copy of all its ink, and for Füller and Bleistift its
+ *  samples, about 4 KB per character, so what draws every page once (the PDF, the page
+ *  drawn here instead of in the paint worker) does not keep them). */
+export function docWordXh(points, xh, { cache = true } = {}) {
   let out = nominal.get(points);
   if (!out || out.xh !== xh) {
     const q = new Float32Array(points.length);
     for (let i = 0; i < q.length; i += 3) { q[i] = points[i] / xh; q[i + 1] = points[i + 1] / xh; q[i + 2] = points[i + 2]; }
     out = { xh, q };
-    nominal.set(points, out);
+    if (cache) nominal.set(points, out);
   }
   return out.q;
 }

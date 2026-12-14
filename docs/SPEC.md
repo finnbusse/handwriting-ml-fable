@@ -381,7 +381,8 @@ short for a freshly started Firefox on a slow machine, seen once on a runner), a
 then every call waits in order. No answer, an `error` or `messageerror` event or a
 "not ok" ends it: everything is drawn on the main thread. While it draws, the same
 events, a drawing step that throws inside the worker (caught there and reported) or
-a flush or check not answered within 5 s (+1 s) mean it is lost: it is ended, every
+a flush or check not answered within 5 s (+1 s; each list it reports drawn starts
+the wait anew) mean it is lost: it is ended, every
 canvas it had is replaced in the page by a fresh one (same class, style,
 attributes), and both views draw everything again from their own state (`onLost`),
 so what is written stays, a running pen goes on, pause and Fortsetzen still work and
@@ -490,13 +491,23 @@ geometry is in millimetres, y down, from the top left corner.
   characters `?`) holds the words as typed (`planDocument` keeps them beside the
   model's folded text) and puts every word on its baseline stretched to its width, with its space widened
   to the next word so text tools read whole lines; it can be switched off.
+  The file is made a page at a time (`pdfParts`): a page's content is written, encoded and
+  deflated before the next, the browser gets a turn between pages (`scheduler.yield`, else a
+  message to the page itself: a background tab holds back timers), and the page objects
+  are filled in at the end, so the objects keep the numbers and bytes of the whole-file
+  writer before it (`pdf.test.mjs` pins the hashes of its files). The ink is converted for
+  the file without being kept (`render.js`: `docWordXh` / `penGroups` with `cache: false`).
+  In the browser the file is a Blob of these pieces, never one array; `pdfBytes` joins them
+  (Node, `server/pages.mjs`).
+  A text of 400 000 characters (about 415 pages, 133-197 MB) took 12-43 s in one block and
+  up to 4 GB before; now its longest step is a page (Node: 0.1-0.2 s).
 
 ### 2.5.2 Seite: interface and workers (`js/generate/page-view.js`)
 
 A switch above the sheet chooses **Zettel** (the quick sheet above, unchanged)
 or **Seite**. Seite shows A4 pages fitted to the column, one under the other and
-scrollable, and its own multi-line text field (typing and pasting, up to 40 000
-characters). Stil is shared; in Seite it shows **Schrift** (Klein / Mittel /
+scrollable, and its own multi-line text field (typed, pasted or opened from a text
+file; no length limit, see "Long texts" below). Stil is shared; in Seite it shows **Schrift** (Klein / Mittel /
 Groß) instead of Größe, Papier is the page's own, Zeilenabstand is hidden;
 Lesbarkeit is read when writing starts. "Erweitert" adds a switch for the PDF's
 text layer. Mode, text, paper, letter size and the text-layer switch are stored
@@ -529,7 +540,35 @@ reloaded.
   the keyboard is open.  A pinch zoom (`visualViewport.scale` above 1) is not taken for
   a keyboard.
   Schreiben stays on screen in both layouts (tested with a visual viewport of 420 px at
-  1280 × 800 and 360 × 740, 960 px at 800 × 1280).
+  1280 × 800 and 360 × 740, 960 px at 800 × 1280).  Only a change of the visible height
+  counts (a pan of the visual viewport scrolls nothing); the caret's line is measured
+  once per text, caret and field width, and in a text of more than 20 000 characters
+  only from the start of its paragraph (the whole lines before it are measured in
+  stretches of about 4 000 characters, each once, and kept while the field's width and
+  font stay and no font has come in since).
+- Long texts (`page-view.js`, `editor-tools.js`, `format-worker.js`): the field has no
+  length limit (a paste of 400 000 characters is tested: taken whole, kept in `kv: page`
+  and whole again after a reload). Above 20 000 characters the detected format is read
+  in a module worker (`format-worker.js`, the same reading as `source()`, the two held
+  together by `tests/engine/format-worker.test.mjs`; without a worker on the page once
+  it is idle), one question at a time, of those asked meanwhile only the newest, and an
+  answer for a text or settings that changed since is not shown; every answer is kept
+  with its text and settings, so the same again is not read again; a stored long text
+  is not read on the page at start. Shorter texts are read on the page as before. The
+  field is not laid out whole to size it once it holds more than 20 000 characters (it
+  stands at its highest), nor in the wide layout (it fills its column there). Spell
+  checking is off above 100 000 characters and on again below. One edit can fire many
+  input events in one task (Chromium: one per line of a keyboard's multi-line text);
+  the field is sized and the buttons set at the first and once after the last.
+  "Textdatei öffnen" (a file icon; wide: at the right end of the Zettel/Seite row over
+  the text, gone while the keyboard is open; narrow: after Formatierung; hidden with the
+  text) opens `.txt`, `.md`, `.tex` or any `text/plain` file and puts its text in place
+  of the field's, as one input event (`insertFromPaste`), the caret at the start: UTF-8
+  (a BOM dropped), UTF-16 with its BOM, otherwise Windows-1252; a file with a NUL byte
+  (not text) or of more than 2 MB (a log picked by mistake would be kept and hold every
+  start) is refused with a sentence in the note line. Over a text in the field it asks
+  first ("Text ersetzen?", Behalten focused, Escape keeps), and Strg+Z takes the file's
+  text back (the editor's own undo, below).
 - Mark tools: one slim row of quiet words that scrolls sideways, the end that runs on
   out of sight fading out (wide: under the field;
   narrow: in the status row's place while the text has the focus, so it takes no line
@@ -551,7 +590,16 @@ reloaded.
   Text" has no row. Every change goes in through the browser's own editing
   (`execCommand('insertText')` on the part that changed), so it fires the same input
   event typing does and Strg+Z takes it back; the focus and the on-screen keyboard stay
-  in the text. The text operations are pure functions (`applyTool`, `listKey`), tested
+  in the text. Only a change whose lines times the field's characters exceed 30 million
+  (a tool over many lines of a long text: Chromium fires an input event per line of an
+  inserted text, each costing about as much as the whole field, so that is about a second
+  on a desktop) goes in with `setRangeText` and one input event instead. That leaves the
+  browser's undo of no use, for this change and all before it (Chromium keeps its steps,
+  where an undo does nothing and a redo puts old text in again), so the editor keeps the
+  last ten such changes itself: Strg+Z takes one back, Strg+Umschalt+Z or Strg+Y puts it
+  in again, while the text is as it left it; the browser's own undo and redo are let
+  through only while the text is as the browser's editing left it, and not back past a
+  script's change. The text operations are pure functions (`applyTool`, `listKey`), tested
   in Node.
 - Keys: on a list or check-list line Tab and Shift+Tab move it one level in or out (two
   spaces, at most two levels in; a line that cannot move leaves Tab its meaning); Enter goes on with the list (the next number or
@@ -570,21 +618,40 @@ reloaded.
   engines work ahead of it); piece i always gets
   `pieceSeed(seed, i, version)`, so one worker and several write identical pages
   (tested). A rewrite goes ahead of the queue. A piece that fails is tried once
-  more; an engine whose worker died is replaced by a fresh one (at most `size`
-  times, then dropped), so one crash does not end the text (tested with a
-  worker that dies). If a piece fails twice the run stops and the next one
-  starts with new engines.
+  more; an engine whose worker died is replaced by a fresh one (at most
+  `size` + 1 times within 5 minutes, `RENEW_WINDOW_MS`, and `size` + 1 times
+  since a piece last came out, then dropped: over a run of hours a death now and
+  then is always made good, and a worker that dies on every piece, however
+  slowly, stops the run), so one crash does not end the text (tested with a
+  worker that dies). A piece that fails twice goes back once into the queue with
+  its seed (the same ink when it comes), 2 × `size` pieces on and not at the end,
+  as the pages stop at the first piece missing; the note says so at once ("Ein
+  paar Wörter haben nicht geklappt. Ich versuche sie gleich noch einmal."). If
+  it fails again the run stops at once (paused, as with "Anhalten") and the next
+  one starts with new engines (tested).
 - While writing, the pages show every piece from the start of the text up to
   the first unfinished one (`layoutDocument` stops there); the view follows the
   last line until the writer scrolls, and again once that line is back in view
   and the hand is off the page (see the pen below). Pages within one screen height of the
   viewport are drawn (each at most 8 Mpx), a page only with its new words while
   the text grows; a drawn page keeps its canvas when it scrolls away (three in
-  all), so scrolling draws nothing. The piece picked for rewriting is a box
+  all), so scrolling draws nothing; any other gives its memory back (its canvas made
+  1 × 1: at 0 × 0 its last frame stayed). A page's canvas goes to the painter when it
+  is first drawn, and the paint worker is sent at most two whole pages at a time, the
+  next when it has drawn one, the nearest first, so a fling through a long text does
+  not queue them up (tested on 62 000 characters). The piece picked for rewriting is a box
   laid over the page (CSS `mix-blend-mode`), not drawn. The status reads
   "schreibt … 26 von 79 · Seite 2 · noch etwa 2 Min." with a bar; the time left
   is (time so far / pieces done) × pieces left, shown once every worker has
-  finished one piece. "Anhalten" stops all workers; what is written stays (below).
+  finished one piece; from 75 minutes on in hours, in the words of the
+  training's time left ("noch etwa eineinhalb Stunden", "noch etwa 7 Stunden").
+  While the workers write, the screen is kept on where the browser has a wake
+  lock (asked for again when the page is shown again; let go once nothing is
+  written). "Anhalten" stops all workers; what is written stays (below).
+  Anything that throws on the way (the parse or the plan of an odd text, a
+  worker that does not take the plan) says "Beim Schreiben ist etwas
+  schiefgegangen. Bitte versuch es noch einmal." and goes to Diagnose; the
+  button works again (tested).
 - The pen ("Schreiben zeigen", a switch in Erweitert, stored with the page settings
   as `animate`; on by default, off while the system asks for reduced motion and the
   writer has not switched it on). The pages show only what the pen has written, in
@@ -619,7 +686,12 @@ reloaded.
   before the rule for marks); tested in the browser with one engine and pieces 250 ms
   apart. Its place is
   the piece of the entry and how many entries of that piece came before, so it survives
-  a new layout. The view follows the pen (also upwards, after an update) until the
+  a new layout. The entries are kept from one layout to the next from the first page
+  that changed, and the pen keeps its place in them (`pen-entries.js`): a frame looks at
+  the pages it draws and the entries around the pen, however long the text, and what it
+  writes and shows is entry for entry what the earlier app's walk over all of them gave
+  (checked in Node, also on 400 000 characters). The view follows the pen (also
+  upwards, after an update) until the
   writer scrolls (a wheel, a finger moved on the page). It takes the following up again
   once the line being written is back in view, no finger is on the page and the
   scrolling has rested for 250 ms: whoever scrolls to the pen, or waits for it further
@@ -660,8 +732,8 @@ reloaded.
   An update stopped before anything of it is shown leaves the document before as it was;
   once shown, the new document stays and is paused. The same text again ("Schreiben")
   writes everything anew with a new seed. Kept ink is the previous
-  document only: about 300 bytes of points per character, so at most about 12 MB for
-  the field's 40 000 characters, on the page and again in the layout worker.
+  document only: about 300 bytes of points per character (about 12 MB for 40 000
+  characters, 120 MB for 400 000), on the page and again in the layout worker.
 - Anhalten / Fortsetzen: while a run writes, the stop button says "Anhalten". It stops
   the engines (a piece on its way, also its second attempt in `writeChecked`, counts as
   not written) and the pen, which finishes the stroke it is on and rests; what is on the
@@ -684,12 +756,22 @@ reloaded.
   rewritten word either; "Fortsetzen" follows the pen again.
 - Layout off the main thread (`pen.js: createLayouts`, a module worker; without one the
   same code runs on the page, and so does every layout once the worker fails, sends an
-  unreadable message or leaves a layout unanswered for 15 s: the largest document the
-  field takes, 2 448 pieces on 44 pages, lays out in 80-180 ms in Node): the plan once per run, each piece as it is written; the
+  unreadable message or leaves a layout unanswered past its deadline: 15 s, ten times
+  the run's last answered round or 2 ms a piece, whichever is longest, since a layout
+  costs what the document holds: 40 000 characters with lists, boxes and tables, 2 218
+  pieces, 280-350 ms in Node; 400 000, 22 149 pieces, 1.4-2 s). After a failure of a worker
+  that has answered, a document of more than 3 000 pieces is not laid out on the page while it
+  is written: a new worker gets the runs again (plan, every piece the page holds, letter size),
+  up to twice in a row (one that answers starts the count again); after that it is laid out on
+  the page only while it is not written (every piece in, stopped, an engine failed), the pages
+  shown while it is written staying as they are. A worker that fails before it ever answered
+  (one that does not load) counts as none: every layout on the page, as before. The plan goes over once per run, each piece as it is written; the
   layout (at most one at a time, again afterwards if pieces came meanwhile) returns the
   document, the pen's order and the settled count; a page that came out as before is
-  not sent again (the page keeps its object, so nothing about it is worked out again),
-  the strokes of the others are handed over. Measured on the five-page document with
+  not sent again (the page keeps its object, so nothing about it is worked out again;
+  the worker keeps two 32-bit hashes of each page sent to tell, not a copy), the strokes
+  of the others are handed over; so are only the orders that changed, `doc.pieces` from
+  its first changed entry, and none of what the page has in its plan. Measured on the five-page document with
   lists, boxes and a table (218 pieces): one layout takes 14-23 ms in Node and 85-90 ms
   on the page with the CPU slowed 4x. Written with one engine at CPU / 4 (a 4-core
   machine shared with other jobs), the app before had 40 tasks over 50 ms (longest
@@ -703,8 +785,7 @@ reloaded.
   fewest other words (opening Stil drops the mark); only that piece is written again with the next
   version of its seed, the typical size is kept, so nothing before it moves. A
   tap on empty paper or Escape drops the mark. A rewrite lost to "Anhalten"
-  is named in the note. A paste cut at the field's 40 000 characters is named
-  too.
+  is named in the note.
 - Paper and letter size lay the written pieces out again; pen, width, ink and
   colours redraw; a new text or Lesbarkeit needs "Schreiben". A newer model
   waits until nothing is being written.
@@ -716,7 +797,9 @@ reloaded.
   meets it. More than 40 % of the page: the whole page. A plain text (no `rich`) draws
   the whole page whenever anything on it went, as before: same pixels, tested against
   the earlier app in two looks. A document is laid out again at most once per frame
-  while pieces arrive, not once per piece; with or without the pen, a plain text, a
+  while pieces arrive, not once per piece, and a round starts no sooner than the last
+  one took after it ended (a long document's rounds no longer keep a core busy beside
+  the engines; the round after the last piece is not held back, tested); with or without the pen, a plain text, a
   document with marks and a table give the same canvas and PDF bytes as the earlier
   app (the document with marks compared drawn whole, tested).
 - Formatierung (`js/generate/format-help.js`): a quiet button under the Seite text field
@@ -733,6 +816,16 @@ reloaded.
   undo, and Android keyboards have none).
 - "PDF herunterladen" (phone: "PDF") saves `handschrift-YYYY-MM-DD.pdf` from the
   same document object; "Teilen" appears only where the browser can share files.
+  One PDF at a time: while it is made, the tool tapped counts the pages ("PDF … 12 / 300",
+  phone: "12 / 300") and both tools wait; the file is kept for its document, look, text
+  layer and title, so the other tool or a later tap uses it. Sharing needs the tap's
+  activation (Chromium: about 5 s); when the PDF took longer (or a browser without
+  `navigator.userActivation` refused the share after more than 1 s), "Teilen" becomes
+  "PDF teilen", with a toast, and shares it at the next tap. Only while the file is the
+  page's: when the document, look or text layer changed while it was made, the toast says
+  so and "Teilen" stays; a later change, or writing, turns "PDF teilen" back. Chromium
+  shares at most 50 MB of files (about 100-150 pages): a larger PDF is not shared, the note
+  says so and points to the download.
 
 ### 2.5.3 Seite: documents with structure (`document.js`, `decor.js`, `pdf.js`)
 
@@ -1034,9 +1127,8 @@ seeds, positions and PDF bytes as its text (tested).
   `\today` are the day "Schreiben" was pressed. The detected format ("Markdown",
   "LaTeX") stands beside the field. What the marks could not do (`notes`, each shown as a sentence without the format's
   name; a Markdown table row is written as a line of its cells) follows the
-  note line's message. The length limit stays 40 000 typed characters, marks included
-  (they rarely add a tenth); the characters the model cannot write are looked for in
-  the words only, not in the marks. The PDF is written from the same document; its title (and the
+  note line's message. The text has no length limit, marks included; the characters
+  the model cannot write are looked for in the words only, not in the marks. The PDF is written from the same document; its title (and the
   share title) is the first heading (in a header line its title, not the date), the file
   name stays `handschrift-YYYY-MM-DD.pdf`. The
   screen draws what the PDF holds: bands under the ink (multiply / screen at the

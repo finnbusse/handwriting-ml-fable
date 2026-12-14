@@ -15,7 +15,7 @@
 // cannot run, the workers compute in JavaScript and kernelStatus() says why.
 
 import { simdSupported, compileKernel } from '../engine/kernel.js';
-import { note } from '../diag.js';
+import { note, limit } from '../diag.js';
 
 // A text with no piece finished and no word from its engines for this long says so (view.js,
 // page-view.js).  An engine reports every 100 ms while it computes (worker.js: progress), so
@@ -261,26 +261,69 @@ export function poolSize(nav = typeof navigator !== 'undefined' ? navigator : {}
   return n;
 }
 
+// A long text is written for hours (400 000 characters: about 6.5 h with three engines on a
+// desktop, a day on a phone), and over hours the system ends a worker now and then (memory,
+// a phone's background): replacements are counted over the last RENEW_WINDOW_MS only, so a
+// death now and then is always made good, and only many deaths close together (a worker
+// that cannot run here) drop an engine.  They are also counted since a piece last came out:
+// a worker that dies on every piece, however slowly (minutes a piece on a slow phone), is
+// dropped after as many deaths as before, and the run stops instead of starting workers
+// without end.
+export const RENEW_WINDOW_MS = 5 * 60 * 1000;
+
+/** The pool's queue: in at either end, out at the front, each in constant time also with tens
+ *  of thousands of pieces waiting (a long text queues them all at once; Array.prototype.shift
+ *  moves every item of so large an array: 13-28 µs a piece with 22 000 queued). */
+function createQueue() {
+  let items = [], head = 0;
+  return {
+    get length() { return items.length - head; },
+    push(x) { items.push(x); },
+    unshift(x) { if (head > 0) items[--head] = x; else items.unshift(x); },
+    shift() {
+      if (head >= items.length) return undefined;
+      const x = items[head];
+      items[head++] = undefined;
+      if (head >= 1024 && head * 2 >= items.length) { items = items.slice(head); head = 0; }
+      return x;
+    },
+    /** In after the first k queued (at the end when fewer are queued).  Rare (a piece written
+     *  again), so it may move the items behind it. */
+    insert(k, x) {
+      const at = head + Math.max(0, Math.min(k, items.length - head));
+      if (at === items.length) items.push(x); else items.splice(at, 0, x);
+    },
+    /** Everything queued, in order; the queue is empty afterwards. */
+    drain() { const out = items.slice(head); items = []; head = 0; return out; },
+  };
+}
+
 /**
  * Several engines writing pieces side by side.  Same interface as one engine, plus
  * `size`; writePiece({ ..., first: true }) goes ahead of everything queued (a piece
- * the writer asked to rewrite).  Pieces are handed out in the order they are asked
- * for, so the start of a text is written first.
+ * the writer asked to rewrite), writePiece({ ..., after: n }) in after the first n
+ * queued (a piece written again soon, page-view.js: writeRest).  Pieces are handed
+ * out in the order they are asked for, so the start of a text is written first.
  *
  * A piece that fails is tried once more, on another engine if there is one.  An
  * engine whose worker died (crash, out of memory, model not loaded) is replaced by
- * a fresh one; after `size` replacements a dead engine is dropped instead, and only
- * when none is left do the pieces fail.  Without this a dead engine, which fails at
- * once, would take most of the queue and fail the whole text.
+ * a fresh one; after `size` + 1 replacements within RENEW_WINDOW_MS, or `size` + 1
+ * since a piece last came out, a dead engine is dropped instead, and only when none
+ * is left do the pieces fail.  Without this a dead engine, which fails at once, would
+ * take most of the queue and fail the whole text.
+ *
+ * o.now: the clock of the replacements (default Date.now; tests).
  */
 export function createEnginePool(manifest, buffer, size = poolSize(), o = {}) {
   const make = o.createEngine || createEngine;
+  const now = o.now || Date.now;
   let kind = kernelChoice;
   const opts = () => ({ ...o, kernel: kind, follow: false });
   const engines = Array.from({ length: Math.max(1, size) }, () => make(manifest, buffer, opts()));
   const busy = new Set();
-  let queue = [];          // { job, resolve, reject, tried }
-  let renewals = 0;
+  const queue = createQueue();   // { job, resolve, reject, tried }
+  const renewed = [];            // when engines were replaced, within the last RENEW_WINDOW_MS
+  let barren = 0;                // engines replaced since a piece last came out
   const ready = Promise.any(engines.map((e) => e.ready));
   ready.catch(() => {});
 
@@ -288,8 +331,12 @@ export function createEnginePool(manifest, buffer, size = poolSize(), o = {}) {
     const k = engines.indexOf(e);
     if (k < 0) return;
     e.terminate();
-    if (renewals < engines.length + 1) { renewals++; engines[k] = make(manifest, buffer, opts()); engines[k].ready.catch(() => {}); }
-    else engines.splice(k, 1);
+    const t = now(), span = limit('renew', RENEW_WINDOW_MS);
+    while (renewed.length && t - renewed[0] >= span) renewed.shift();
+    if (renewed.length < engines.length + 1 && barren < engines.length + 1) {
+      renewed.push(t); barren++;
+      engines[k] = make(manifest, buffer, opts()); engines[k].ready.catch(() => {});
+    } else engines.splice(k, 1);
   };
 
   // A changed choice: all engines anew, once no piece is queued or running for a whole task
@@ -306,8 +353,7 @@ export function createEnginePool(manifest, buffer, size = poolSize(), o = {}) {
 
   const pump = () => {
     if (!engines.length) {
-      const q = queue; queue = [];
-      for (const it of q) it.reject(new Error('no engine left'));
+      for (const it of queue.drain()) it.reject(new Error('no engine left'));
       return;
     }
     for (const e of [...engines]) {
@@ -315,7 +361,7 @@ export function createEnginePool(manifest, buffer, size = poolSize(), o = {}) {
       if (busy.has(e)) continue;
       const item = queue.shift();
       busy.add(e);
-      e.writePiece(item.job).then(item.resolve, (error) => {
+      e.writePiece(item.job).then((result) => { barren = 0; item.resolve(result); }, (error) => {
         if (error && error.cancelled) { item.reject(error); return; }
         if (e.failed) replace(e);
         if (item.tried) item.reject(error);
@@ -331,16 +377,17 @@ export function createEnginePool(manifest, buffer, size = poolSize(), o = {}) {
     get heard() { return Math.max(0, ...engines.map((e) => e.heard || 0)); },
     writePiece(job) {
       return new Promise((resolve, reject) => {
-        const { first, ...rest } = job;
+        const { first, after, ...rest } = job;
         const item = { job: rest, resolve, reject, tried: false };
-        if (first) queue.unshift(item); else queue.push(item);
+        if (first) queue.unshift(item);
+        else if (Number.isFinite(after)) queue.insert(after, item);
+        else queue.push(item);
         pump();
       });
     },
     /** Pending and running pieces reject with .cancelled = true. */
     cancel() {
-      const q = queue; queue = [];
-      for (const it of q) it.reject(cancelled());
+      for (const it of queue.drain()) it.reject(cancelled());
       for (const e of busy) e.cancel();
     },
     terminate() {
