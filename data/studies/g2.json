@@ -1,0 +1,2141 @@
+{
+ "study": "g2",
+ "panel": "data/panels/brush12.json",
+ "cells": [
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b102-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b102-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b102-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b102-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b102-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b102-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-mixbf-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b58-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b58-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b58-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b58-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b58-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b58-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b58-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b58-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b58-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b58-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b58-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b58",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b58-mixbf-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b64-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b64-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b64-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b64-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b64-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b64-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-mixbf-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b119-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b119-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b119-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b119-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b119-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b119-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b119-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b119-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b119-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b119-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b119-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b119-mixbf-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b130-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b130-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b130-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b130-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b130-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b130-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b130-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b130-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b130-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b130-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b130-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b130",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b130-mixbf-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b109-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b109-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b109-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b109-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b109-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b109-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b109-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b109-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b109-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b109-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b109-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b109",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b109-mixbf-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b12-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b12-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b12-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b12-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b12-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b12-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b12-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b12-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b12-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b12-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b12-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b12-mixbf-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b160-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b160-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b160-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b160-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b160-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b160-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b160-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b160-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b160-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b160-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b160-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b160",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b160-mixbf-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b113-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b113-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b113-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b113-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b113-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b113-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b113-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b113-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b113-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b113-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b113-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b113-mixbf-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b142-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b142-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b142-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b142-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b142-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b142-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b142-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b142-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b142-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b142-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b142-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b142",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b142-mixbf-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b60-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b60-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b60-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b60-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b60-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b60-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b60-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b60-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b60-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b60-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b60-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b60",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b60-mixbf-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b1-mixb-none-n20-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b1-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b1-mixb-none-n100-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b1-mixb-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b1-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b1-mixb-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [],
+   "name": "b1-mixbf-none-n20-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "name": "b1-mixbf-none-n50-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "none",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [],
+   "name": "b1-mixbf-none-n100-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 20,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "120"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b1-mixbf-lora16-lr0.002-n20-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b1-mixbf-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixbf/best",
+   "base_tag": "mixbf",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b1-mixbf-lora16-lr0.002-n100-s0"
+  }
+ ],
+ "shards": [
+  [
+   "b1-mixb-lora16-lr0.002-n100-s0",
+   "b130-mixb-lora16-lr0.002-n100-s0",
+   "b1-mixb-lora16-lr0.002-n50-s0",
+   "b130-mixb-lora16-lr0.002-n50-s0",
+   "b1-mixb-lora16-lr0.002-n20-s0",
+   "b130-mixb-lora16-lr0.002-n20-s0",
+   "b1-mixb-none-n100-s0",
+   "b109-mixb-none-n100-s0",
+   "b119-mixb-none-n100-s0",
+   "b130-mixb-none-n100-s0",
+   "b160-mixb-none-n100-s0",
+   "b60-mixb-none-n100-s0"
+  ],
+  [
+   "b1-mixbf-lora16-lr0.002-n100-s0",
+   "b130-mixbf-lora16-lr0.002-n100-s0",
+   "b1-mixbf-lora16-lr0.002-n50-s0",
+   "b130-mixbf-lora16-lr0.002-n50-s0",
+   "b1-mixbf-lora16-lr0.002-n20-s0",
+   "b130-mixbf-lora16-lr0.002-n20-s0",
+   "b1-mixb-none-n20-s0",
+   "b109-mixb-none-n20-s0",
+   "b119-mixb-none-n20-s0",
+   "b130-mixb-none-n20-s0",
+   "b160-mixb-none-n20-s0",
+   "b60-mixb-none-n20-s0"
+  ],
+  [
+   "b102-mixb-lora16-lr0.002-n100-s0",
+   "b142-mixb-lora16-lr0.002-n100-s0",
+   "b102-mixb-lora16-lr0.002-n50-s0",
+   "b142-mixb-lora16-lr0.002-n50-s0",
+   "b102-mixb-lora16-lr0.002-n20-s0",
+   "b142-mixb-lora16-lr0.002-n20-s0",
+   "b1-mixb-none-n50-s0",
+   "b109-mixb-none-n50-s0",
+   "b119-mixb-none-n50-s0",
+   "b130-mixb-none-n50-s0",
+   "b160-mixb-none-n50-s0",
+   "b60-mixb-none-n50-s0"
+  ],
+  [
+   "b102-mixbf-lora16-lr0.002-n100-s0",
+   "b142-mixbf-lora16-lr0.002-n100-s0",
+   "b102-mixbf-lora16-lr0.002-n50-s0",
+   "b142-mixbf-lora16-lr0.002-n50-s0",
+   "b102-mixbf-lora16-lr0.002-n20-s0",
+   "b142-mixbf-lora16-lr0.002-n20-s0",
+   "b1-mixbf-none-n100-s0",
+   "b109-mixbf-none-n100-s0",
+   "b119-mixbf-none-n100-s0",
+   "b130-mixbf-none-n100-s0",
+   "b160-mixbf-none-n100-s0",
+   "b60-mixbf-none-n100-s0"
+  ],
+  [
+   "b109-mixb-lora16-lr0.002-n100-s0",
+   "b160-mixb-lora16-lr0.002-n100-s0",
+   "b109-mixb-lora16-lr0.002-n50-s0",
+   "b160-mixb-lora16-lr0.002-n50-s0",
+   "b109-mixb-lora16-lr0.002-n20-s0",
+   "b160-mixb-lora16-lr0.002-n20-s0",
+   "b1-mixbf-none-n20-s0",
+   "b109-mixbf-none-n20-s0",
+   "b119-mixbf-none-n20-s0",
+   "b130-mixbf-none-n20-s0",
+   "b160-mixbf-none-n20-s0",
+   "b60-mixbf-none-n20-s0"
+  ],
+  [
+   "b109-mixbf-lora16-lr0.002-n100-s0",
+   "b160-mixbf-lora16-lr0.002-n100-s0",
+   "b109-mixbf-lora16-lr0.002-n50-s0",
+   "b160-mixbf-lora16-lr0.002-n50-s0",
+   "b109-mixbf-lora16-lr0.002-n20-s0",
+   "b160-mixbf-lora16-lr0.002-n20-s0",
+   "b1-mixbf-none-n50-s0",
+   "b109-mixbf-none-n50-s0",
+   "b119-mixbf-none-n50-s0",
+   "b130-mixbf-none-n50-s0",
+   "b160-mixbf-none-n50-s0",
+   "b60-mixbf-none-n50-s0"
+  ],
+  [
+   "b113-mixb-lora16-lr0.002-n100-s0",
+   "b58-mixb-lora16-lr0.002-n100-s0",
+   "b113-mixb-lora16-lr0.002-n50-s0",
+   "b58-mixb-lora16-lr0.002-n50-s0",
+   "b113-mixb-lora16-lr0.002-n20-s0",
+   "b58-mixb-lora16-lr0.002-n20-s0",
+   "b102-mixb-none-n100-s0",
+   "b113-mixb-none-n100-s0",
+   "b12-mixb-none-n100-s0",
+   "b142-mixb-none-n100-s0",
+   "b58-mixb-none-n100-s0",
+   "b64-mixb-none-n100-s0"
+  ],
+  [
+   "b113-mixbf-lora16-lr0.002-n100-s0",
+   "b58-mixbf-lora16-lr0.002-n100-s0",
+   "b113-mixbf-lora16-lr0.002-n50-s0",
+   "b58-mixbf-lora16-lr0.002-n50-s0",
+   "b113-mixbf-lora16-lr0.002-n20-s0",
+   "b58-mixbf-lora16-lr0.002-n20-s0",
+   "b102-mixb-none-n20-s0",
+   "b113-mixb-none-n20-s0",
+   "b12-mixb-none-n20-s0",
+   "b142-mixb-none-n20-s0",
+   "b58-mixb-none-n20-s0",
+   "b64-mixb-none-n20-s0"
+  ],
+  [
+   "b119-mixb-lora16-lr0.002-n100-s0",
+   "b60-mixb-lora16-lr0.002-n100-s0",
+   "b119-mixb-lora16-lr0.002-n50-s0",
+   "b60-mixb-lora16-lr0.002-n50-s0",
+   "b119-mixb-lora16-lr0.002-n20-s0",
+   "b60-mixb-lora16-lr0.002-n20-s0",
+   "b102-mixb-none-n50-s0",
+   "b113-mixb-none-n50-s0",
+   "b12-mixb-none-n50-s0",
+   "b142-mixb-none-n50-s0",
+   "b58-mixb-none-n50-s0",
+   "b64-mixb-none-n50-s0"
+  ],
+  [
+   "b119-mixbf-lora16-lr0.002-n100-s0",
+   "b60-mixbf-lora16-lr0.002-n100-s0",
+   "b119-mixbf-lora16-lr0.002-n50-s0",
+   "b60-mixbf-lora16-lr0.002-n50-s0",
+   "b119-mixbf-lora16-lr0.002-n20-s0",
+   "b60-mixbf-lora16-lr0.002-n20-s0",
+   "b102-mixbf-none-n100-s0",
+   "b113-mixbf-none-n100-s0",
+   "b12-mixbf-none-n100-s0",
+   "b142-mixbf-none-n100-s0",
+   "b58-mixbf-none-n100-s0",
+   "b64-mixbf-none-n100-s0"
+  ],
+  [
+   "b12-mixb-lora16-lr0.002-n100-s0",
+   "b64-mixb-lora16-lr0.002-n100-s0",
+   "b12-mixb-lora16-lr0.002-n50-s0",
+   "b64-mixb-lora16-lr0.002-n50-s0",
+   "b12-mixb-lora16-lr0.002-n20-s0",
+   "b64-mixb-lora16-lr0.002-n20-s0",
+   "b102-mixbf-none-n20-s0",
+   "b113-mixbf-none-n20-s0",
+   "b12-mixbf-none-n20-s0",
+   "b142-mixbf-none-n20-s0",
+   "b58-mixbf-none-n20-s0",
+   "b64-mixbf-none-n20-s0"
+  ],
+  [
+   "b12-mixbf-lora16-lr0.002-n100-s0",
+   "b64-mixbf-lora16-lr0.002-n100-s0",
+   "b12-mixbf-lora16-lr0.002-n50-s0",
+   "b64-mixbf-lora16-lr0.002-n50-s0",
+   "b12-mixbf-lora16-lr0.002-n20-s0",
+   "b64-mixbf-lora16-lr0.002-n20-s0",
+   "b102-mixbf-none-n50-s0",
+   "b113-mixbf-none-n50-s0",
+   "b12-mixbf-none-n50-s0",
+   "b142-mixbf-none-n50-s0",
+   "b58-mixbf-none-n50-s0",
+   "b64-mixbf-none-n50-s0"
+  ]
+ ],
+ "shard_minutes": [
+  90.9,
+  90.9,
+  90.9,
+  90.9,
+  90.9,
+  90.9,
+  90.9,
+  90.9,
+  90.9,
+  90.9,
+  90.9,
+  90.9
+ ],
+ "cost_model": {
+  "epoch_960_min": 4.4,
+  "eval_seed_min": 1.2,
+  "cell_fixed_min": 0.5,
+  "eval_seeds": 2,
+  "note": "2 threads of the development machine (docs/SPEC.md 3.4); a runner was not measured"
+ }
+}
