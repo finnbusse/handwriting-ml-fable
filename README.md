@@ -93,9 +93,17 @@ ihn an, kann ihn abbrechen und später fortsetzen.
 
 ## Herkunft und Lizenzen
 
+- Der Code, die Dokumentation und die Schreibvorlagen in diesem Repository
+  stehen unter der [Apache-Lizenz 2.0](LICENSE), Copyright 2026 Finn Busse
+  (Hinweise zu fremdem Material in [NOTICE](NOTICE)).
+- Die Lizenz gilt nicht für Handschrift-Aufnahmen und nicht für trainierte
+  Modelle. Beides liegt nicht in diesem Repository.
 - Vortrainierte Gewichte: [pytorch-handwriting-synthesis-toolkit](https://github.com/X-rayLaser/pytorch-handwriting-synthesis-toolkit)
   von Evgenii Dolotov, MIT-Lizenz. Sie wurden auf der IAM On-Line Handwriting
-  Database trainiert, die nur nicht-kommerzielle Forschung erlaubt. Dieses
-  Projekt ist für den privaten Gebrauch gedacht.
+  Database trainiert, die nur nicht-kommerzielle Forschung erlaubt. Das gilt
+  damit auch für jedes Modell, das aus diesen Gewichten feingetunt wird;
+  solche Modelle sind für den privaten Gebrauch gedacht.
+- Schrift der Oberfläche: Instrument Sans, SIL Open Font License 1.1
+  ([web/fonts/OFL.txt](web/fonts/OFL.txt)).
 - Modellarchitektur: Alex Graves, „Generating Sequences With Recurrent Neural
   Networks“ (2013).

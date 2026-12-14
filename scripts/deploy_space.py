@@ -23,6 +23,7 @@ colorTo: blue
 sdk: static
 app_file: index.html
 pinned: false
+license: apache-2.0
 hf_oauth: true
 hf_oauth_expiration_minutes: 43200
 hf_oauth_scopes:
@@ -53,6 +54,9 @@ def main():
         shutil.copytree(args.web, tmp, dirs_exist_ok=True, ignore=shutil.ignore_patterns("model", "*.map", ".DS_Store"))
         with open(os.path.join(tmp, "README.md"), "w", encoding="utf-8") as f:
             f.write(README)
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for name in ("LICENSE", "NOTICE"):  # the app is published under the repository's licence
+            shutil.copyfile(os.path.join(root, name), os.path.join(tmp, name))
         api.upload_folder(folder_path=tmp, repo_id=repo, repo_type="space",
                           commit_message="App aktualisiert", delete_patterns=["*"])
     sub = repo.replace("/", "-").replace("_", "-").lower()

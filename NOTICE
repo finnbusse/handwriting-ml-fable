@@ -1,0 +1,26 @@
+Handschrift (handwriting-ml)
+Copyright 2026 Finn Busse
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+The licence covers the source code, the documentation and the writing prompts
+in this repository. Handwriting recordings and trained models are not part of
+this repository and are not covered by it.
+
+Third-party material
+--------------------
+
+Pretrained weights (downloaded by hw/base.py, not stored in this repository)
+  pytorch-handwriting-synthesis-toolkit, checkpoint Epoch_52
+  Copyright (c) 2021 Evgenii Dolotov, MIT License
+  (full text: hw/assets/BASE_WEIGHTS_LICENSE)
+  The weights were trained on the IAM On-Line Handwriting Database, which is
+  available for non-commercial research only. Models fine-tuned from these
+  weights carry the same restriction.
+
+Instrument Sans (web/fonts/instrument-sans-latin-wght.woff2)
+  Copyright 2022 The Instrument Sans Project Authors
+  SIL Open Font License, Version 1.1 (full text: web/fonts/OFL.txt)
+
+BRUSH dataset (used by the studies under data/panels, data/mixes, data/studies)
+  Not part of this repository. Licensed for non-commercial research only;
+  see docs/SPEC.md, section 3.2.
