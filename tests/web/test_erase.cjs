@@ -251,21 +251,57 @@ const bboxes = (strokes, idx) => idx.map((i) => { const s = strokes[i]; return [
     for (let i = 0; i < 8; i++) { await R.penTap(page, cdp, '#cap-again'); await page.waitForTimeout(40); }
     L.check('Wiederholen brings every stroke back, with its time base', (await strokesJson(page)) === before7 && (await page.evaluate(() => window.__hw.capture.recorder.timeBase)) === tb);
 
-    // ---------- the pen button erases (temporary eraser) ----------
+    // ---------- the pen button rubs out: red while the pen is down, gone when it lifts ----------
     await quiet(page);
     const st0 = await recState(page);
-    const s0 = JSON.parse(before7)[5];
-    await penOnSheet(page, cdp, [[s0[0][3], s0[1][3]]], { button: 'right', buttons: 2 });
-    L.check('pen-down with the side button held opens the eraser on that stroke, records nothing',
-      (await mode(page)) === 'erase' && (await page.evaluate(() => window.__hw.capture.eraser.k)) === 5 && (await recState(page)) === st0);
-    await quiet(page);
-    // Button let go, the pen writes on: the temporary eraser closes and the stroke is recorded.
+    const b7 = JSON.parse(before7), n8 = b7.length;
+    const side = { button: 'right', buttons: 2 };
     const rq = await L.canvasRect(page);
-    const xEnd = Math.max(...JSON.parse(before7).flatMap((s) => s[0])) + 30;
-    const n8 = JSON.parse(before7).length;
+    const on = (i, j = 3) => [rq.left + b7[i][0][Math.min(j, b7[i][0].length - 1)], rq.top + b7[i][1][Math.min(j, b7[i][1].length - 1)]];
+    const cut = () => page.evaluate(() => JSON.stringify(window.__hw.capture.eraser && window.__hw.capture.eraser.set));
+    await P.hold([on(6)], side);
+    L.check('pen down with the side button held: that stroke and all after it are marked, the tools stay, nothing is recorded',
+      (await mode(page)) === 'rub' && (await cut()) === '[6,7]' && (await recState(page)) === st0 && !(await page.isVisible('#erase-ok')) && await page.isVisible('#cap-undo'),
+      JSON.stringify([await mode(page), await cut()]));
+    const redRub = await redPixels(page, bboxes(b7.map((s) => ({ x: s[0], y: s[1] })), [6, 7]));
+    L.check('… in red on the sheet, and only there', redRub.inside > 40 && redRub.outside === 0, JSON.stringify(redRub));
+    await P.hold([on(7), on(5)], side);
+    L.check('rubbing back over earlier writing takes more', (await cut()) === '[5,6,7]', await cut());
+    await P.hold([on(4, 0), on(7)], side);
+    L.check('rubbing forward again, or over a fleck, takes nothing back and does not move the cut', (await cut()) === '[5,6,7]', await cut());
+    L.check('nothing is removed while the pen is down', (await nStrokes(page)) === n8 && (await recState(page)) === st0);
+    await P.lift(side);
+    await quiet(page);
+    L.check('lifting the pen removes the marked strokes in one step, the rest is byte-identical',
+      (await mode(page)) === null && (await strokesJson(page)) === JSON.stringify(b7.slice(0, 5)), JSON.stringify([await mode(page), await nStrokes(page)]));
+    L.check('… and says how many went and how to get them back', (await toastText(page)) === '3 Striche entfernt. „Rückgängig“ holt sie zurück.', await toastText(page));
+    L.check('… and the sheet shows no red', await page.evaluate(() => { const a = window.__pixels(); window.__hw.capture.redraw(); const b = window.__pixels(); for (let i = 0; i < a.data.length; i++) if (a.data[i] !== b.data[i]) return false; return true; }));
+    await R.penTap(page, cdp, '#cap-undo');
+    await quiet(page);
+    L.check('one Rückgängig brings all of them back', (await strokesJson(page)) === before7);
+    // A single rubbed stroke at the end: the short note.
+    await P.hold([on(7)], side);
+    await P.lift(side);
+    await quiet(page);
+    L.check('the last stroke alone: removed, with the short note', (await nStrokes(page)) === n8 - 1 && (await toastText(page)) === 'Entfernt. „Rückgängig“ holt es zurück.', await toastText(page));
+    await R.penTap(page, cdp, '#cap-undo');
+    await quiet(page);
+
+    // A contact that breaks off (the browser cancels it) removes nothing: the bar asks instead.
+    await page.evaluate(() => document.getElementById('cap-canvas').addEventListener('pointerdown', (e) => { window.__pid = e.pointerId; }, { capture: true, once: true }));
+    await P.hold([on(5)], side);
+    await page.evaluate(() => document.getElementById('cap-canvas').dispatchEvent(new PointerEvent('pointercancel', { pointerId: window.__pid, pointerType: 'pen', bubbles: true })));
+    L.check('a contact that breaks off removes nothing and opens the bar with Entfernen',
+      (await mode(page)) === 'erase' && (await nStrokes(page)) === n8 && await page.isVisible('#erase-ok') && !(await page.isDisabled('#erase-ok'))
+      && (await page.textContent('#erase-status')) === 'Ab hier wird alles entfernt (3 Striche).', JSON.stringify([await mode(page), await nStrokes(page), await page.textContent('#erase-status')]));
+    await P.lift(side);
+    await quiet(page);
+    L.check('… and the late lift changes nothing', (await mode(page)) === 'erase' && (await strokesJson(page)) === before7);
+    // Button let go, the pen writes on: the bar closes and the stroke is recorded.
+    const xEnd = Math.max(...b7.flatMap((s) => s[0])) + 30;
     await P.stroke(L.glyph(rq.left + xEnd, base, 8));
     await quiet(page);
-    L.check('after a side-button erase choice, a plain stroke closes the eraser and is written', (await mode(page)) === null
+    L.check('after a broken-off rub, a plain stroke closes the bar and is written', (await mode(page)) === null
       && (await nStrokes(page)) === n8 + 1 && (await strokesJson(page)).startsWith(before7.slice(0, -1)), JSON.stringify([await mode(page), await nStrokes(page)]));
     L.check('… and the sheet shows no red', await page.evaluate(() => { const a = window.__pixels(); window.__hw.capture.redraw(); const b = window.__pixels(); for (let i = 0; i < a.data.length; i++) if (a.data[i] !== b.data[i]) return false; return true; }));
     await R.penTap(page, cdp, '#cap-undo');
@@ -289,7 +325,7 @@ const bboxes = (strokes, idx) => idx.map((i) => { const s = strokes[i]; return [
       await page.waitForTimeout(80);
       await quiet(page);
       await R.penTap(page, cdp, '#cap-erase');
-      await penOnSheet(page, cdp, [[s0[0][3], s0[1][3]]]);
+      await penOnSheet(page, cdp, [[b7[5][0][3], b7[5][1][3]]]);
       const rp = await redPixels(page, bboxes(JSON.parse(before7).map((s) => ({ x: s[0], y: s[1] })), [5, 6, 7]));
       await quiet(page);
       await R.penTap(page, cdp, '#erase-cancel');

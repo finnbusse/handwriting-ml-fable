@@ -122,6 +122,19 @@ function pen(cdp) {
       await send('mouseReleased', xe, ye, Object.assign({ force: 0 }, extra));
       clock += 0.12;   // pen lifted between strokes
     },
+    /** One contact in steps, for checks while the pen is down: hold() presses, then moves; lift() releases. */
+    async hold(points, extra = {}) {
+      for (const [x, y, p] of points) {
+        await send(api.at ? 'mouseMoved' : 'mousePressed', x, y, Object.assign({ force: p === undefined ? 0.5 : p }, extra));
+        api.at = [x, y];
+      }
+    },
+    async lift(extra = {}) {
+      const [x, y] = api.at;
+      api.at = null;
+      await send('mouseReleased', x, y, Object.assign({ force: 0 }, extra, { buttons: 0 }));
+      clock += 0.12;
+    },
     async touchTap(x, y) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
