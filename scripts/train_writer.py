@@ -306,7 +306,12 @@ def main(argv=None):
     ap.add_argument("--out", default="runs/writer", help="working folder")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--upload", action="store_true", help="store the model in the user-model repo")
+    ap.add_argument("--offline", action="store_true",
+                    help="use the lines already in --cache and a local --base: nothing is fetched, no key is needed "
+                         "(needs --dataset <user>/<name>; for experiments on a machine that has the data)")
     a = ap.parse_args(argv)
+    if a.offline and (a.upload or not a.dataset or "/" not in a.dataset):
+        ap.error("--offline needs --dataset <user>/<name> and cannot --upload")
     if a.version is not None:
         try:
             parse_version(a.version)
@@ -325,28 +330,38 @@ def main(argv=None):
     from hw.base import ensure_base
     from hw.export import export
 
-    api = hf_api()
-    user = api.whoami()["name"]
-    dataset = a.dataset or f"{user}/{DATASET}"
-    repo = a.repo or f"{user}/{MODEL_REPO}"
-    base_repo = a.base_repo or f"{user}/{BASE_REPO}"
+    if a.offline:
+        api, dataset, repo, base_repo, dataset_sha = None, a.dataset, None, None, None
+        local = os.path.join(a.cache, dataset.replace("/", "__"))
+        paths = [os.path.relpath(os.path.join(d, f), local).replace(os.sep, "/")
+                 for d, _, files in os.walk(local) for f in files]
+    else:
+        api = hf_api()
+        user = api.whoami()["name"]
+        dataset = a.dataset or f"{user}/{DATASET}"
+        repo = a.repo or f"{user}/{MODEL_REPO}"
+        base_repo = a.base_repo or f"{user}/{BASE_REPO}"
+        info = api.dataset_info(dataset)
+        paths, dataset_sha = [s.rfilename for s in info.siblings], info.sha
 
     # ---- the writer's lines
-    info = api.dataset_info(dataset)
     try:
-        writer = find_writer([s.rfilename for s in info.siblings], a.writer)
+        writer = find_writer(paths, a.writer)
     except ValueError as e:
         sys.exit(f"writer: {e}")
     key = key_of(writer)
     if os.environ.get("GITHUB_ACTIONS") and writer != key:
         print(f"::add-mask::{writer}", flush=True)         # the folder name holds the first name: never in a public log
-    print(f"writer {key}: fetching the lines", flush=True)
     sources.use_dataset(dataset)
-    sources.download_writer(dataset, writer, a.cache, api.token)
+    if not a.offline:
+        print(f"writer {key}: fetching the lines", flush=True)
+        sources.download_writer(dataset, writer, a.cache, api.token)
 
     # ---- the base
     ensure_base(a.base_dir)                                # the pretrained weights and their stats.json
     base = a.base_dir if a.base == "iam" else BASES.get(a.base, a.base)
+    if a.offline and base.startswith("hf:"):
+        sys.exit("--offline: give --base a local model folder (or iam)")
     base_dir = panel_study.resolve_base(base, os.path.join(a.out, "_bases"), lambda: (api, base_repo))
     base_name = "iam" if a.base == "iam" else base[3:] if base.startswith("hf:") else os.path.basename(os.path.normpath(base))
 
@@ -427,7 +442,7 @@ def main(argv=None):
         return entry(model_id(key, version, created), key=key, version=version, created=created, kind=a.kind,
                      base=base_name, stage=a.stage, tag=a.tag, note=a.note, manifest=manifest, files=files,
                      counts=counts, recipe=recipe, metrics=metrics, code=code,
-                     dataset={"repo": dataset, "sha": info.sha})
+                     dataset={"repo": dataset, "sha": dataset_sha})
 
     if a.upload:
         e = publish(api, repo, folder, make_entry)
