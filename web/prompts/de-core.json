@@ -1,6 +1,6 @@
 {
-"set": "de-core@5",
-"streams": {"eszett": [["de-core-2808", "de-core-2880"]], "rows": [["de-core-2881", "de-core-3252"]]},
+"set": "de-core@6",
+"streams": {"eszett": [["de-core-2808", "de-core-2880"]], "rows": [["de-core-2881", "de-core-3252"]], "starter": [["de-core-3253", "de-core-3302"]]},
 "prompts": [
 {
 "id": "de-core-0001",
@@ -19513,6 +19513,306 @@
 "text": "Der Chor singt am Freitag vor.",
 "lang": "de",
 "block": 163
+},
+{
+"id": "de-core-3253",
+"text": "Jonas übt jeden Abend 20 Minuten Yoga.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3254",
+"text": "Zum Essen mixt Xaver Obst und Quark.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3255",
+"text": "Die Straße zur Schule ist noch gesperrt.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3256",
+"text": "Über Nacht fielen 25 cm Schnee - schön!",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3257",
+"text": "Ärgerlich, dass die Musik so laut ist.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3258",
+"text": "Öfter eine Pause machen, rät Frau Böhm.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3259",
+"text": "Hast du das Buch \"Kalte Hände\" gelesen?",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3260",
+"text": "Der Bus kommt um 7:49 Uhr, nicht früher.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3261",
+"text": "Clara fährt mit dem Rad zur Chorprobe.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3262",
+"text": "Im November (ab 17 Uhr) wird es dunkel.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3263",
+"text": "Lea hat's gewusst: Die Lösung ist 36.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3264",
+"text": "Viele Grüße an Tim und Elif aus Kiel!",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3265",
+"text": "Am 14.03. gehen wir zur Party bei Linda.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3266",
+"text": "Ein großer Hund läuft quer über den Hof.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3267",
+"text": "Nimm die Jacke mit; draußen sind 8 Grad.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3268",
+"text": "Der Zug fährt um 18:59 Uhr ab Gleis 6.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3269",
+"text": "Ich weiß, sein Handy lag noch im Taxi.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3270",
+"text": "Wo stehen Öl und Essig? Ganz oben links.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3271",
+"text": "Übermorgen beginnt unser Bio-Projekt.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3272",
+"text": "Ägypten liegt nördlich vom Äquator.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3273",
+"text": "Hörst du die Vögel? Es wird Frühling!",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3274",
+"text": "Rechne aus: 7 + 8 = 15 und 6 / 2 = 3.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3275",
+"text": "Über Ostern fährt sie zu den Großeltern.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3276",
+"text": "Ab Seite 94 lesen wir über Ökologie.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3277",
+"text": "Schreib Xaver an: xaver.q@beispiel.de",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3278",
+"text": "Am 9. Juli (Freitag) gibt es Zeugnisse.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3279",
+"text": "Die Größe passt; die Länge leider nicht.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3280",
+"text": "Die Bäckerei öffnet pünktlich um 6:30.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3281",
+"text": "Quatsch nicht, jetzt rennen wir los!",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3282",
+"text": "\"Wie geht's?\", fragt Yara ihre Lehrerin.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3283",
+"text": "Opa wird 72; am 26. Mai ist die Party.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3284",
+"text": "Bei Lang & Sohn kaufen wir jetzt Äpfel.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3285",
+"text": "Die Radtour (34 km) machte großen Spaß.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3286",
+"text": "Übrigens müssen wir heute früher gehen.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3287",
+"text": "Löst zum Text die Aufgaben 30 bis 49.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3288",
+"text": "Ärmel hoch, denn jetzt wird aufgeräumt!",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3289",
+"text": "Übung: Wie viel sind denn 45 % von 150?",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3290",
+"text": "Rötliche Blätter fallen von den Bäumen.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3291",
+"text": "Öffnungszeiten: täglich 8 bis 18 Uhr.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3292",
+"text": "Vor dem Konzert übt Linda viel Cello.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3293",
+"text": "Das schöne T-Shirt kostet jetzt 8,70 €.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3294",
+"text": "Äußerlich wirkt sie ruhig, nicht nervös.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3295",
+"text": "Xenia weiß Bescheid; sie liest Seite 56.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3296",
+"text": "Ünal und Yara wohnen am Ende der Straße.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3297",
+"text": "Wann fängt die Klassen-Party an? Um 19.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3298",
+"text": "Österreich grenzt im Süden an Italien.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3299",
+"text": "Unter #Ferienquiz gibt's 27 neue Fragen.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3300",
+"text": "Quentin macht in Physik ein Experiment.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3301",
+"text": "Die Tür quietscht leise beim Öffnen.",
+"lang": "de",
+"block": 0
+},
+{
+"id": "de-core-3302",
+"text": "Max findet die neuen Stühle sehr bequem.",
+"lang": "de",
+"block": 0
 }
 ]
 }

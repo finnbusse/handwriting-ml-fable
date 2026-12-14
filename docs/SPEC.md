@@ -240,17 +240,18 @@ Rules that come from measurements on this writer's earlier recordings:
 
 ### 2.4 Prompts
 
-`web/prompts/de-core.json`, set `de-core@5`, 3252 prompts in 163 blocks
-(the last block has 12 lines):
+`web/prompts/de-core.json`, set `de-core@6`, 3302 prompts: 3252 in 163 blocks
+(the last block has 12 lines), then 50 starter sentences in block 0:
 
 ```json
-{"set": "de-core@5", "streams": {"eszett": [["de-core-2808", "de-core-2880"]], "rows": [["de-core-2881", "de-core-3252"]]},
+{"set": "de-core@6", "streams": {"eszett": [["de-core-2808", "de-core-2880"]], "rows": [["de-core-2881", "de-core-3252"]], "starter": [["de-core-3253", "de-core-3302"]]},
  "prompts": [{"id": "de-core-0001", "text": "…", "lang": "de", "block": 1}, …]}
 ```
 
-The app shows prompts block by block in file order and tracks progress by
-prompt id, so an id keeps its text for ever. `block` is the position in the
-file: (position − 1) // 20 + 1.
+The app shows prompts block by block, lowest block first and in file order
+inside a block, and tracks progress by prompt id, so an id keeps its text for
+ever. `block` is the position in the file, (position − 1) // 20 + 1, except
+for the starter sentences, which have block 0.
 
 - Only characters of the model alphabet (`hw/charset.py`, `DEFAULT_CHARSET`).
 - 18–40 characters per line (the tablet shows one line; training cuts lines
@@ -282,12 +283,29 @@ file: (position − 1) // 20 + 1.
   to position 1647, ß sentences to 885); all other slots hold the main sequence
   in its order. Removing the stream entries gives de-core@4 exactly. Stream
   lines are checked for alphabet, length and exact duplicates; ß sentences also
-  for near-duplicates. De-core@5 is published, so no stream line is moved,
-  changed or removed (checked against its git commit); a new line goes at the
-  end of its file and takes the next free id (3253 on), added as a further
+  for near-duplicates. Published ids keep their text, so no stream line is
+  moved, changed or removed (de-core@5 checked against its snapshot and git
+  commit, de-core@6 against its git commit once published); a new line goes at
+  the end of its file and takes the next free id (3303 on), added as a further
   range of that stream in `streams`. The variety rules below apply to the main sequence;
   per block (number rows count as digit-heavy) at most four digit-heavy lines,
   six lines with digits and two English lines hold in the woven blocks too.
+- Starter sentences (de-core@6), ids 3253–3302: the 50 lines of
+  `data/prompts/starter.txt` in file order, appended after position 3252 with
+  block 0, so a new writer starts with them and a writer in the main sequence
+  gets them next. Positions 1–3252 are de-core@5 exactly (snapshot
+  `data/prompts/de-core@5.json`, checked against git). Ordinary sentences of
+  35–40 characters, checked like ß sentences (also against the word rows). The
+  first 20 lines hold each capital umlaut 2 times, each of ä ö ü ß 4 times,
+  j q x y 2 times, every digit 2 times, every other capital once, `. ,` 4 times,
+  `? !` 2 times and `: ; - ( ) " '` once; all 50 hold Ä Ö Ü, j q x y and every
+  digit 6 times, ä ö ü ß 12 times, every capital 3 times, `. ,` 4 times, `? ! :` 5 times,
+  `; - ( ) " '` 3 times and `€ % & + = / @ #` once; ß stands in at least 8
+  lines, Ä, Ö and Ü each in at least 5, a digit in at least 15
+  (`STARTER_MIN`, `STARTER_LINES` in `check_prompts.py`). The capture screen
+  calls block 0 "Startsätze" (progress, block-done screen and its own first dot);
+  it does not count towards the goal of 5 blocks. Every per-block rule and
+  statistic below ignores block 0.
 - Blocks 1–2 alone contain every lowercase and uppercase letter incl. ä ö ü ß
   Ä Ö Ü, every digit at least 3 times, and `. , ! ? : - ( ) " '`.
 - From position 161 on the main sequence (de-core@4) serves three goals:
@@ -308,15 +326,16 @@ file: (position − 1) // 20 + 1.
     (3+ digits) among any four neighbours and at most four per block; at most
     two English lines per block; every block of the main sequence has at least
     two lines of ≤ 28 and two of ≥ 37 characters (rows are mostly long: 10 woven
-    blocks miss it, block 9, the writer's next, has no short line).
-- The writer's next 60 prompts (positions 161–220 of de-core@5: 39 of the main
+    blocks miss it, block 9, the writer's next after the starter sentences, has no short line).
+- Positions 161–220, the writer's next 60 prompts after the starter sentences (39 of the main
   sequence, 15 rows, 6 ß sentences) hold ß in 18 lines, Ä/Ö/Ü at a word start in
   16/16/17, Q 6, X 5, Y 6, C 7, J 7. The 21 stream slots cost signs that rows do
   not carry: `# & ' * €` 2 times, `/ @` once, `%` not at all (de-core@4 had 3
   each there); X has only two rows.
 - `scripts/build_prompts.py` rebuilds the main sequence deterministically from
-  the snapshots and `additions.txt`, compares it with `de-core@4.json` and
-  weaves in the streams; `scripts/check_prompts.py` verifies all of the above
+  the snapshots and `additions.txt`, compares it with `de-core@4.json`, weaves
+  in the ß sentences and rows, compares the result with `de-core@5.json` and
+  appends the starter sentences; `scripts/check_prompts.py` verifies all of the above
   and prints a coverage table per 100 prompts (`--reproduce` also rebuilds and
   compares byte for byte).
 

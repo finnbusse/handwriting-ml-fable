@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-"""Build web/prompts/de-core.json as prompt set de-core@5.
+"""Build web/prompts/de-core.json as prompt set de-core@6.
+
+de-core@6 is de-core@5 with a third stream appended at the end of the file:
+  starter.txt 50 sentences a new writer copies first (the first 20, and all 50,
+              hold minimum counts of capital umlauts, ß, ä ö ü, j q x y, digits,
+              capitals and signs; check_prompts.STARTER_MIN), ids de-core-3253 ..
+              3302 in file order (STARTER_IDS), all with "block": 0.  The app
+              sorts prompts by block, so a new writer starts with them and a
+              writer in the main sequence gets them next.
+Positions 1-3252 are de-core@5 exactly: the entries without the starter stream
+are rendered as de-core@5 and compared byte for byte with the snapshot
+data/prompts/de-core@5.json.  Starter lines are checked like ß sentences
+(whitespace, alphabet, length, exact duplicates and near-duplicates of every
+other prompt, word rows included).
 
 de-core@5 is de-core@4 with two streams woven in after the frozen positions 1-160:
   eszett.txt  ordinary sentences with ß (the recordings held 29 ß in all), ids
@@ -19,8 +32,10 @@ de-core@5 is de-core@4 with two streams woven in after the frozen positions 1-16
               left two blocks in a row without a capital umlaut.
 Ids and texts of de-core@5 are published: a stream line is never moved, changed or
 removed.  A new line goes at the end of its file and takes the next free id after
-the highest one in the set (de-core-3253 on), as a further range of that stream's
-constant; so ESZETT_IDS and ROW_IDS are lists of ranges, and so is "streams".
+the highest one in the set (de-core-3303 on, since de-core@6), as a further range
+of that stream's constant; so ESZETT_IDS, ROW_IDS and STARTER_IDS are lists of
+ranges, and so is "streams".  (A new ß sentence or row would also have to change
+the de-core@5 snapshot check above, since its woven positions are de-core@5's.)
 In every block after the frozen ones, slots ROW_SLOTS hold the next rows and
 ESZETT_SLOTS the next ß sentences while each stream lasts; every other slot (and a
 stream's slots once it is used up) holds the next prompt of de-core@4 from position
@@ -115,15 +130,20 @@ SNAPSHOT3_PATH = DATA / "de-core@3.json"
 ADDITIONS_PATH = DATA / "additions.txt"
 POOL_PATH = DATA / "pool.txt"
 SNAPSHOT4_PATH = DATA / "de-core@4.json"
+SNAPSHOT5_PATH = DATA / "de-core@5.json"
 ESZETT_PATH = DATA / "eszett.txt"
 ROWS_PATH = DATA / "rows.txt"
+STARTER_PATH = DATA / "starter.txt"
 
-SET_NAME = "de-core@5"
+SET_NAME = "de-core@6"
+BASE_SET = "de-core@5"  # de-core@6 without the starter stream
 MAIN_SET = "de-core@4"
 N_MAIN = 2807           # prompts of de-core@4, the main sequence
 # id ranges (first, last id number) of each stream; its lines take them in file order
 ESZETT_IDS = ((2808, 2880),)   # ß sentences
 ROW_IDS = ((2881, 3252),)      # word rows
+STARTER_IDS = ((3253, 3302),)  # starter sentences, appended at the end with block STARTER_BLOCK
+STARTER_BLOCK = 0              # sorts before block 1 in the app
 ROW_SLOTS = (3, 7, 11, 15, 19)   # slots (1-20) of a block for rows: a quarter of the block,
 ESZETT_SLOTS = (5, 13)           # ß sentences in between, never two stream lines side by side
 # lines the writer's next 60 prompts (positions 161-220) hold at least, besides the phase-A focus
@@ -407,22 +427,29 @@ def entry_text(pid: str, text: str, lang: str, block: int) -> str:
             % (pid, json.dumps(text, ensure_ascii=False), lang, block))
 
 
-def stream_ranges() -> dict:
-    """The "streams" field of the file: {name: [[first id, last id], ...]}."""
+STREAMS = (("eszett", ESZETT_IDS), ("rows", ROW_IDS), ("starter", STARTER_IDS))
+BASE_STREAMS = ("eszett", "rows")   # the streams of de-core@5
+
+
+def stream_ranges(names=None) -> dict:
+    """The "streams" field of the file: {name: [[first id, last id], ...]} (all streams, or names)."""
     return {name: [[f"de-core-{a:04d}", f"de-core-{b:04d}"] for a, b in ranges]
-            for name, ranges in (("eszett", ESZETT_IDS), ("rows", ROW_IDS))}
+            for name, ranges in STREAMS if names is None or name in names}
 
 
 def stream_ids(ranges) -> list:
     return [f"de-core-{n:04d}" for a, b in ranges for n in range(a, b + 1)]
 
 
-def render(entries, set_name=SET_NAME, streams=True) -> str:
-    """entries: list of (id, text, lang) in order; block = (index // 20) + 1."""
-    parts = [entry_text(pid, t, lang, i // BLOCK + 1) for i, (pid, t, lang) in enumerate(entries)]
+def render(entries, set_name=SET_NAME, streams=None, block0=()) -> str:
+    """entries: list of (id, text, lang) in order; block = (index // 20) + 1, or STARTER_BLOCK
+    for the ids in block0.  streams: the names in the "streams" field (None: all; False or
+    (): no such field)."""
+    parts = [entry_text(pid, t, lang, STARTER_BLOCK if pid in block0 else i // BLOCK + 1)
+             for i, (pid, t, lang) in enumerate(entries)]
     head = '{\n"set": "%s",\n' % set_name
-    if streams:
-        head += '"streams": %s,\n' % json.dumps(stream_ranges())
+    if streams is None or streams:
+        head += '"streams": %s,\n' % json.dumps(stream_ranges(streams))
     return head + '"prompts": [\n' + ",\n".join(parts) + "\n]\n}"
 
 
@@ -502,14 +529,17 @@ def row_category(text: str) -> str:
 
 
 def read_streams(main_texts):
-    """Returns (eszett [(id, text, lang, cat)], rows [...]).  Raises on a line that breaks a
-    rule: ids are given in file order, so a bad line is fixed in the file, never skipped."""
+    """Returns (eszett [(id, text, lang, cat)], rows [...], starter [...]).  Raises on a line
+    that breaks a rule: ids are given in file order, so a bad line is fixed in the file, never
+    skipped.  ß sentences are compared with the main sequence and each other, starter
+    sentences with every other prompt (word rows included) and each other."""
     seen = set(main_texts)
     compare = SimIndex()
     for t in main_texts:
         compare.add(t)
     out = {}
-    for name, path, ranges in (("eszett", ESZETT_PATH, ESZETT_IDS), ("rows", ROWS_PATH, ROW_IDS)):
+    for name, path, ranges in (("eszett", ESZETT_PATH, ESZETT_IDS), ("rows", ROWS_PATH, ROW_IDS),
+                               ("starter", STARTER_PATH, STARTER_IDS)):
         out[name], ids = [], stream_ids(ranges)
         for text in read_lines(path):
             where = f"{path.name}: {text!r}"
@@ -522,20 +552,21 @@ def read_streams(main_texts):
             if text in seen:
                 raise ValueError(f"{where}: duplicate")
             seen.add(text)
-            if name == "eszett":
+            if name != "rows":
                 hits = compare.matches(text)
                 if hits:
                     raise ValueError(f"{where}: near-duplicate of {compare.texts[hits[0]]!r}")
                 compare.add(text)
                 cat = derived_category(text, "de")
             else:
+                compare.add(text)       # only starter sentences, read after the rows, meet it
                 cat = row_category(text)
             if len(out[name]) == len(ids):
                 raise ValueError(f"{where}: no id left in the ranges of {name}")
             out[name].append((ids[len(out[name])], text, "de", cat))
         if len(out[name]) != len(ids):
             raise ValueError(f"{path.name}: {len(out[name])} lines for {len(ids)} ids")
-    return out["eszett"], out["rows"]
+    return out["eszett"], out["rows"], out["starter"]
 
 
 def weave(main, eszett, rows, start=N_FROZEN):
@@ -859,7 +890,7 @@ def print_rare_table(texts, start, stop, step=100):
 # ---------------------------------------------------------------- main
 def build():
     """Returns (file text, entries [(id, text, lang)], accepted, dropped, stats); stats also
-    holds "main" (the de-core@4 entries) and "eszett", "rows" (the stream entries)."""
+    holds "main" (the de-core@4 entries) and "eszett", "rows", "starter" (the stream entries)."""
     old = load_snapshot()
     accepted, dropped = accept_additions([p["text"] for p in old])
     frozen = [(p["id"], p["text"], p["lang"]) for p in old[:N_FROZEN]]
@@ -872,11 +903,14 @@ def build():
     assert len(main) == N_MAIN, f"de-core@4 order has {len(main)} prompts, expected {N_MAIN}"
     assert render(main, MAIN_SET, streams=False) == SNAPSHOT4_PATH.read_text(encoding="utf-8"), \
         "the de-core@4 order is not reproduced (data/prompts/de-core@4.json)"
-    eszett, rows = read_streams([t for _, t, _ in main])
+    eszett, rows, starter = read_streams([t for _, t, _ in main])
     strip = lambda es: [e[:3] for e in es]  # noqa: E731
-    entries = frozen + weave(main[N_FROZEN:], strip(eszett), strip(rows))
-    st.update(main=main, eszett=eszett, rows=rows)
-    return render(entries), entries, accepted, dropped, st
+    base = frozen + weave(main[N_FROZEN:], strip(eszett), strip(rows))
+    assert render(base, BASE_SET, streams=BASE_STREAMS) == SNAPSHOT5_PATH.read_text(encoding="utf-8"), \
+        f"without the starter stream the set is not {BASE_SET} (data/prompts/de-core@5.json)"
+    entries = base + strip(starter)
+    st.update(main=main, eszett=eszett, rows=rows, starter=starter)
+    return render(entries, block0={e[0] for e in starter}), entries, accepted, dropped, st
 
 
 def print_focus(texts):
@@ -899,7 +933,7 @@ def next_counts(texts) -> Counter:
 
 
 def next_targets() -> dict:
-    """{unit: minimum} over the writer's next FOCUS_A prompts of de-core@5 (positions 161-220):
+    """{unit: minimum} over positions 161-220 of de-core@5 (the same in de-core@6):
     the phase-A minimums of de-core@4 and NEXT_LINES."""
     return dict(focus_minimums()[0], **NEXT_LINES)
 
@@ -922,7 +956,7 @@ def main() -> int:
     snap_body = body(SNAPSHOT_PATH.read_text(encoding="utf-8"))
     head = ",\n".join(entry_text(pid, t, lang, i // BLOCK + 1) for i, (pid, t, lang) in enumerate(frozen))
     assert snap_body.startswith(head) and body(out).startswith(head), "positions 1-160 are not reproduced"
-    stream_ids = {e[0] for e in st["eszett"] + st["rows"]}
+    stream_ids = {e[0] for e in st["eszett"] + st["rows"] + st["starter"]}
     assert [e for e in entries if e[0] not in stream_ids] == st["main"], "the main sequence is disturbed"
     if not dry:
         JSON_PATH.write_text(out, encoding="utf-8")
@@ -934,19 +968,24 @@ def main() -> int:
         print(f"  dropped {t!r}: {why}")
     print(f"de-core@4 order reproduced ({N_MAIN} prompts); streams: {len(st['eszett'])} ß sentences "
           f"{st['eszett'][0][0]}..{st['eszett'][-1][0]}, {len(st['rows'])} word rows "
-          f"{st['rows'][0][0]}..{st['rows'][-1][0]}")
+          f"{st['rows'][0][0]}..{st['rows'][-1][0]}, {len(st['starter'])} starter sentences "
+          f"{st['starter'][0][0]}..{st['starter'][-1][0]}")
     pos = {pid: i + 1 for i, (pid, _, _) in enumerate(entries)}
     print(f"  ß sentences at positions {pos[st['eszett'][0][0]]}-{pos[st['eszett'][-1][0]]}, "
-          f"rows at {pos[st['rows'][0][0]]}-{pos[st['rows'][-1][0]]}")
+          f"rows at {pos[st['rows'][0][0]]}-{pos[st['rows'][-1][0]]}, starter sentences at "
+          f"{pos[st['starter'][0][0]]}-{pos[st['starter'][-1][0]]} (block {STARTER_BLOCK})")
+    n_base = len(texts) - len(st["starter"])
+    print(f"{BASE_SET} reproduced without the starter stream ({n_base} prompts, data/prompts/de-core@5.json)")
     print(f"written {JSON_PATH.relative_to(ROOT)}: {len(texts)} prompts, "
-          f"{math.ceil(len(texts) / BLOCK)} blocks, set {SET_NAME}" + (" (dry run, not written)" if dry else ""))
+          f"{math.ceil(n_base / BLOCK)} blocks and block {STARTER_BLOCK}, set {SET_NAME}"
+          + (" (dry run, not written)" if dry else ""))
     print("de-core@4 order: variety rules relaxed (by level): "
           + (", ".join(f"{k}:{v}" for k, v in sorted(st["relaxed"].items())) or "never"))
-    print("rare characters per 100 prompts:")
-    print_rare_table(texts, 0, len(texts))
+    print(f"rare characters per 100 prompts ({BASE_SET} positions):")
+    print_rare_table(texts, 0, n_base)
     print("de-core@4 order (the main sequence):")
     print_focus([t for _, t, _ in st["main"]])
-    print(f"{SET_NAME}, the writer's next {FOCUS_A} prompts:")
+    print(f"{BASE_SET} positions {N_FROZEN + 1}-{N_FROZEN + FOCUS_A}:")
     print_next(texts)
     return 0
 

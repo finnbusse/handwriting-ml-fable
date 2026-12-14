@@ -26,7 +26,7 @@ const L = require('./lib.cjs');
 
     const prompt = await page.textContent('#cap-prompt');
     const progress = await page.textContent('#cap-progress');
-    L.check('progress reads "Block 1 · Zeile 1 von N"', /^Block 1 · Zeile 1 von \d+$/.test(progress), progress);
+    L.check('progress reads "Startsätze · Zeile 1 von N" (de-core@6: the starter sentences come first)', /^Startsätze · Zeile 1 von \d+$/.test(progress), progress);
     L.check('capture screen shows the writer next to the progress', (await page.textContent('#cap-writer')) === 'Finn Müller' && (await page.evaluate(() => getComputedStyle(document.querySelector('#cap-writer'), '::after').content)).includes('·'));
     L.check('no text input on the capture screen', (await page.$$('#v-erfassen input, #v-erfassen textarea, #v-erfassen [contenteditable]')).length === 0);
     L.check('nothing written yet: no "geschrieben" count', (await page.textContent('#cap-total')) === '');
@@ -231,6 +231,90 @@ const L = require('./lib.cjs');
 
     L.check('no request to Hugging Face while signed out', hfLog.length === 0, hfLog.map((h) => h.url).join(', '));
     L.check('no page errors', errors.length === 0, errors.join(' | '));
+
+    // ---- de-core@6: the starter sentences (block 0) come first, outside the goal of 5 blocks ----
+    const repo = require('path').resolve(__dirname, '..', '..');
+    const starter = require('fs').readFileSync(`${repo}/data/prompts/starter.txt`, 'utf8').split('\n').filter(Boolean);
+    const file = JSON.parse(require('fs').readFileSync(`${repo}/web/prompts/de-core.json`, 'utf8'));
+    const starterIds = file.prompts.filter((q) => q.block === 0).map((q) => q.id);
+    L.check('prompt file: the starter lines are block 0, in the order of starter.txt', starterIds.length === starter.length && starter.length === 50
+      && file.prompts.filter((q) => q.block === 0).every((q, i) => q.text === starter[i]), `${starterIds.length} / ${starter.length}`);
+    // Writes the line on the sheet and confirms it; returns the state the screen moves to.
+    async function writeLine(pg, pn) {
+      const rc = await L.canvasRect(pg);
+      await pn.stroke(L.glyph(rc.left + 60, rc.top + rc.height * 0.64, 6));
+      await L.settle(pg);
+      await pg.click('#cap-done');
+      await pg.waitForSelector('#cap[data-state="confirm"]');
+      await L.settle(pg);
+      await pg.click('#confirm-ok');
+      await pg.waitForSelector('#cap[data-state="write"], #cap[data-state="block"]');
+      return pg.getAttribute('#cap', 'data-state');
+    }
+    // The dots row on the block-done screen: classes, and whether a dot, the row or its panel leaves
+    // the screen (the top bar is not looked at: it is 19 px too wide at 360 px, as before de-core@6).
+    const dotsOf = (pg) => pg.evaluate(() => {
+      const row = document.getElementById('block-dots'), w = document.documentElement.clientWidth;
+      const dots = [...row.children], panel = row.closest('.cap-block');
+      return { cls: dots.map((d) => d.className), out: dots.filter((d) => d.getBoundingClientRect().right > w || d.getBoundingClientRect().left < 0).length,
+        rowOut: row.getBoundingClientRect().right > w || row.scrollWidth > row.clientWidth, panelOut: panel.getBoundingClientRect().right > w };
+    });
+    {
+      // A new writer on a phone-sized screen (360 px wide).
+      const { page: sp, cdp: scdp, errors: serr, ctx: sctx } = await L.newApp(browser, server, { viewport: { width: 360, height: 740 }, writer: 'Neu', hash: '#/erfassen' });
+      await sp.waitForSelector('#cap[data-state="write"]');
+      await sp.waitForTimeout(150);
+      const order = await sp.evaluate(() => window.__hw.app.prompts.prompts.slice(0, 51).map((q) => [q.id, q.block]));
+      L.check('starter: the app sorts the 50 starter lines first, then block 1', order.slice(0, 50).map((x) => x[0]).join() === starterIds.join() && order[50][1] === 1, JSON.stringify(order.slice(48)));
+      L.check('starter: a new writer starts with starter line 1', (await sp.textContent('#cap-prompt')) === starter[0], await sp.textContent('#cap-prompt'));
+      L.check('starter: progress reads "Startsätze · Zeile 1 von 50"', (await sp.textContent('#cap-progress')) === 'Startsätze · Zeile 1 von 50', await sp.textContent('#cap-progress'));
+      const sp1 = L.pen(scdp);
+      L.check('starter: after one line "Startsätze · Zeile 2 von 50" with line 2', (await writeLine(sp, sp1)) === 'write'
+        && (await sp.textContent('#cap-progress')) === 'Startsätze · Zeile 2 von 50' && (await sp.textContent('#cap-prompt')) === starter[1], await sp.textContent('#cap-progress'));
+      // lines 2-49 as if written on another device; the shown line 2 is done, so the screen moves on
+      await sp.evaluate((ids) => { for (const id of ids) window.__hw.app.localDone.add(id); window.__hw.capture.refresh(); }, starterIds.slice(1, 49));
+      await sp.waitForTimeout(150);
+      L.check('starter: the last starter line reads "Zeile 50 von 50"', (await sp.textContent('#cap-prompt')) === starter[49]
+        && (await sp.textContent('#cap-progress')) === 'Startsätze · Zeile 50 von 50', await sp.textContent('#cap-progress'));
+      L.check('starter: the last starter line ends the block', (await writeLine(sp, sp1)) === 'block');
+      L.check('starter: block-done screen "Startsätze geschafft"', (await sp.textContent('#block-title')) === 'Startsätze geschafft', await sp.textContent('#block-title'));
+      L.check('starter: block-done text', (await sp.textContent('#block-text')) === 'Gut gemacht. Mach eine Pause, wenn du magst.', await sp.textContent('#block-text'));
+      const d1 = await dotsOf(sp);
+      L.check('starter: dots = a full starter dot, then the 5 goal blocks open', d1.cls.join('|') === ['dot full starter', 'dot', 'dot', 'dot', 'dot', 'dot'].join('|'), d1.cls.join('|'));
+      L.check('starter: dots fit 360 px', !d1.out && !d1.rowOut && !d1.panelOut, JSON.stringify(d1));
+      await L.settle(sp);
+      await sp.click('#block-next');
+      await sp.waitForSelector('#cap[data-state="write"]');
+      L.check('starter: "Nächster Block" goes on with block 1 line 1', (await sp.textContent('#cap-progress')) === 'Block 1 · Zeile 1 von 20'
+        && (await sp.textContent('#cap-prompt')) === file.prompts[0].text, await sp.textContent('#cap-progress'));
+      L.check('starter: no page errors', serr.length === 0, serr.join(' | '));
+      await sctx.close();
+    }
+    {
+      // A writer far into the main sequence (blocks 1-40 written) meets the starter sentences next;
+      // after them the block-done screen still shows the starter dot first, and the goal count is unchanged.
+      const mainDone = file.prompts.filter((q) => q.block >= 1 && q.block <= 40).map((q) => q.id);
+      const { page: sp, cdp: scdp, errors: serr, ctx: sctx } = await L.newApp(browser, server, { viewport: { width: 360, height: 740 }, writer: 'Weit', hash: '#/erfassen' });
+      await sp.waitForSelector('#cap[data-state="write"]');
+      await sp.evaluate((ids) => { for (const id of ids) window.__hw.app.localDone.add(id); window.__hw.capture.refresh(); }, mainDone);
+      await sp.waitForTimeout(150);
+      L.check('starter: with main-sequence lines done, starter line 1 comes next', (await sp.textContent('#cap-prompt')) === starter[0]
+        && (await sp.textContent('#cap-progress')) === 'Startsätze · Zeile 1 von 50', await sp.textContent('#cap-progress'));
+      await sp.evaluate((ids) => { for (const id of ids) window.__hw.app.localDone.add(id); window.__hw.capture.refresh(); }, starterIds.slice(0, 49));
+      await sp.waitForTimeout(150);
+      L.check('starter: last line ends the block', (await writeLine(sp, L.pen(scdp))) === 'block' && (await sp.textContent('#block-title')) === 'Startsätze geschafft');
+      const d2 = await dotsOf(sp);
+      L.check('starter: 41 blocks touched: the starter dot, then the latest 30 blocks (to block 41)', d2.cls.length === 31 && d2.cls[0] === 'dot full starter'
+        && d2.cls.slice(1, 30).every((c) => c === 'dot full extra') && d2.cls[30] === 'dot extra', d2.cls.join('|'));
+      L.check('starter: 31 dots wrap inside 360 px', !d2.out && !d2.rowOut && !d2.panelOut, JSON.stringify(d2));
+      await L.settle(sp);
+      await sp.click('#block-next');
+      await sp.waitForSelector('#cap[data-state="write"]');
+      L.check('starter: then back to the main sequence, block 41 counted as before ("Extra-Block 36")', (await sp.textContent('#cap-progress')) === 'Extra-Block 36 · Zeile 1 von 20'
+        && (await sp.textContent('#cap-prompt')) === file.prompts[800].text, await sp.textContent('#cap-progress'));
+      L.check('starter: no page errors (writer in the main sequence)', serr.length === 0, serr.join(' | '));
+      await sctx.close();
+    }
   } catch (e) {
     console.error(e); L.check('test ran without exception', false, String(e));
   } finally {

@@ -196,6 +196,8 @@ export function createCaptureView(deps) {
   }
 
   const goalBlocks = () => cfg.goalBlocks || 5;
+  // Block 0 holds the starter sentences (de-core@6): written first, outside the goal count.
+  const STARTER_BLOCK = 0;
 
   function updateProgress() {
     const { prompts } = deps.prompts();
@@ -203,8 +205,9 @@ export function createCaptureView(deps) {
     const extra = current && p.block > goalBlocks();
     const w = deps.writer();
     $('cap-writer').textContent = w ? w.name : '';
-    $('cap-progress').textContent = current
-      ? `${extra ? 'Extra-Block' : 'Block'} ${extra ? p.block - goalBlocks() : p.block} · Zeile ${Math.min(p.index, p.size)} von ${p.size}` : '';
+    const label = !current ? '' : p.block === STARTER_BLOCK ? 'Startsätze'
+      : `${extra ? 'Extra-Block' : 'Block'} ${extra ? p.block - goalBlocks() : p.block}`;
+    $('cap-progress').textContent = current ? `${label} · Zeile ${Math.min(p.index, p.size)} von ${p.size}` : '';
     $('cap-total').textContent = p.done ? `${p.done} ${p.done === 1 ? 'Zeile' : 'Zeilen'} geschrieben` : '';
     $('cap-bar').style.width = current ? `${Math.round(((Math.min(p.index, p.size) - 1) / p.size) * 100)}%` : '0%';
     return p;
@@ -212,19 +215,22 @@ export function createCaptureView(deps) {
 
   /** One dot per block: filled when every prompt of it is done. Extra blocks are marked.
    *  The prompt set has far more blocks than anyone needs to see at once: shown are the
-   *  goal blocks and the extra ones up to the next open one (at most the latest 30). */
+   *  goal blocks and the extra ones up to the next open one (at most the latest 30),
+   *  after the starter block's own dot when the set has one. */
   function renderBlockDots(prompts) {
     const done = deps.doneIds();
     const all = [...new Set(prompts.map((p) => p.block))].sort((a, b) => a - b);
-    const touched = all.filter((b) => prompts.some((p) => p.block === b && done.has(p.id)));
+    const main = all.filter((b) => b !== STARTER_BLOCK);
+    const touched = main.filter((b) => prompts.some((p) => p.block === b && done.has(p.id)));
     const upTo = Math.max(goalBlocks(), (touched.length ? touched[touched.length - 1] : 0) + 1);
-    const blocks = all.filter((b) => b <= upTo).slice(-30);
+    const blocks = [...all.filter((b) => b === STARTER_BLOCK), ...main.filter((b) => b <= upTo).slice(-30)];
     const el = $('block-dots');
     el.innerHTML = '';
     for (const b of blocks) {
       const all = prompts.filter((p) => p.block === b);
       const d = document.createElement('span');
-      d.className = 'dot' + (all.every((p) => done.has(p.id)) ? ' full' : '') + (b > goalBlocks() ? ' extra' : '');
+      d.className = 'dot' + (all.every((p) => done.has(p.id)) ? ' full' : '') + (b > goalBlocks() ? ' extra' : '')
+        + (b === STARTER_BLOCK ? ' starter' : '');
       el.append(d);
     }
   }
@@ -261,7 +267,8 @@ export function createCaptureView(deps) {
       current = next;
       updateProgress();
       const goal = goalBlocks();
-      $('block-title').textContent = prevBlock <= goal ? `Block ${prevBlock} von ${goal} geschafft` : `Extra-Block ${prevBlock - goal} geschafft`;
+      $('block-title').textContent = prevBlock === STARTER_BLOCK ? 'Startsätze geschafft'
+        : prevBlock <= goal ? `Block ${prevBlock} von ${goal} geschafft` : `Extra-Block ${prevBlock - goal} geschafft`;
       $('block-text').textContent = prevBlock < goal ? 'Gut gemacht. Mach eine Pause, wenn du magst.'
         : prevBlock === goal ? 'Das Ziel ist erreicht. Jeder weitere Block ist ein Extra.'
           : 'Danke für das Extra. Mach eine Pause, wenn du magst.';

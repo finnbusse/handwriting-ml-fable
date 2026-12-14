@@ -40,7 +40,7 @@ function promptIds() {
       L.check('progress restored from file names: 2 done (only the folder of this writer)', (await page.textContent('#cap-total')).startsWith('2 Zeilen geschrieben'), await page.textContent('#cap-total'));
       const shown = await page.evaluate(() => window.__hw.app.prompts.prompts.find((p) => p.text === document.getElementById('cap-prompt').textContent).id);
       L.check('next prompt is the first one not in the dataset', shown === ids[2], shown);
-      L.check('Zeile 3 of block 1', /Block 1 · Zeile 3 von/.test(await page.textContent('#cap-progress')));
+      L.check('Zeile 3 of the starter sentences (block 0)', /^Startsätze · Zeile 3 von 50$/.test(await page.textContent('#cap-progress')), await page.textContent('#cap-progress'));
       L.check('no page errors', errors.length === 0, errors.join(' | '));
       await ctx.close();
     }
@@ -51,6 +51,26 @@ function promptIds() {
       await page.waitForTimeout(300);
       L.check('404 on the listing: starts at line 1', /Zeile 1 von/.test(await page.textContent('#cap-progress')));
       L.check('404 on the listing: no errors', errors.filter((e) => !/Failed to load resource/.test(e)).length === 0, errors.join(' | '));
+      await ctx.close();
+    }
+    {
+      // de-core@6: a writer whose dataset holds main-sequence lines (blocks 1-8 and part of
+      // block 9, as written before the starter sentences existed) gets the starter sentences next.
+      const d = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', '..', 'web', 'prompts', 'de-core.json'), 'utf8'));
+      const written = d.prompts.filter((p) => p.block >= 1).slice(0, 165).map((p) => p.id);
+      const starter = d.prompts.filter((p) => p.block === 0);
+      const hf = (req) => {
+        const u = new URL(req.url);
+        if (u.pathname === '/api/whoami-v2') return { status: 200, body: { name: L.FAKE_USER } };
+        if (u.pathname.endsWith('/tree/main/raw/v1')) return { status: 200, body: written.map((id, k) => ({ type: 'file', path: `raw/v1/finn/s1/${id}__${uuid(100 + k)}.json` })) };
+        return null;
+      };
+      const { page, ctx, errors } = await L.newApp(browser, server, { hash: '#/erfassen', signedIn: true, hf, writer: 'Finn' });
+      await page.waitForSelector('#cap[data-state="write"]');
+      await L.until(async () => (await page.textContent('#cap-total')).startsWith('165 Zeilen geschrieben'));
+      L.check('main sequence written: starter line 1 comes next', starter.length === 50 && (await page.textContent('#cap-prompt')) === starter[0].text, await page.textContent('#cap-prompt'));
+      L.check('main sequence written: progress reads "Startsätze · Zeile 1 von 50"', (await page.textContent('#cap-progress')) === 'Startsätze · Zeile 1 von 50', await page.textContent('#cap-progress'));
+      L.check('main sequence written: no page errors', errors.length === 0, errors.join(' | '));
       await ctx.close();
     }
 

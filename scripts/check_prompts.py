@@ -1,26 +1,38 @@
 #!/usr/bin/env python3
-"""Verify web/prompts/de-core.json (de-core@5) against docs/SPEC.md section 2.4 and
+"""Verify web/prompts/de-core.json (de-core@6) against docs/SPEC.md section 2.4 and
 print coverage.
 
-de-core@5 is the order of de-core@4 (the main sequence) with two streams woven in
-(build_prompts.py): ß sentences (data/prompts/eszett.txt) and word rows
-(data/prompts/rows.txt).  Unless a rule says otherwise, "positions" are those of
-de-core@5 and "blocks" its blocks.
+de-core@6 is de-core@5 with the starter stream (data/prompts/starter.txt) appended
+at the end with block 0.  de-core@5 is the order of de-core@4 (the main sequence)
+with two streams woven in (build_prompts.py): ß sentences (data/prompts/eszett.txt)
+and word rows (data/prompts/rows.txt).  Unless a rule says otherwise, "positions"
+are those of de-core@5 (the same in de-core@6) and "blocks" its blocks; every
+per-block rule and statistic ignores block 0.
 
 Rules
   format      set name, top-level fields set/streams/prompts, "streams" holds the id
-              ranges build_prompts.ESZETT_IDS and ROW_IDS, fields id/text/lang/block,
-              block = (position - 1) // 20 + 1, ids de-core-0001 .. de-core-NNNN each
-              exactly once (so a new line can only take the next free id).
+              ranges build_prompts.ESZETT_IDS, ROW_IDS and STARTER_IDS, fields
+              id/text/lang/block, block 0 for exactly the starter ids and
+              (position - 1) // 20 + 1 for every other prompt, ids de-core-0001 ..
+              de-core-NNNN each exactly once (so a new line can only take the next
+              free id).
   streams     the ids of each stream's ranges are the lines of its file in file order
-              (text, lang de); every id of de-core@5 as published (git commit
-              SNAPSHOT5_COMMIT, when git is available) keeps its text and lang, so
-              a stream line cannot be moved or changed in both its file and the set;
-              without the streams the set is de-core@4 exactly (ids, texts, langs,
-              order), checked against data/prompts/de-core@4.json and that against its
-              git commit; from position 161 on, slots ROW_SLOTS of every block hold the
-              next row and slots ESZETT_SLOTS the next ß sentence while that stream
-              lasts, all other slots the main sequence.
+              (text, lang de); without the starter stream the set is de-core@5
+              exactly (every field and position), checked against
+              data/prompts/de-core@5.json and that against its git commit
+              SNAPSHOT5_COMMIT, and the starter lines follow it in file order; once
+              de-core@6 is published (SNAPSHOT6_COMMIT filled in), every id of it
+              keeps its text and lang, so a stream line cannot be moved or changed in
+              both its file and the set; without the woven streams de-core@5 is
+              de-core@4 exactly (ids, texts, langs, order), checked against
+              data/prompts/de-core@4.json and that against its git commit; from
+              position 161 on, slots ROW_SLOTS of every block hold the next row and
+              slots ESZETT_SLOTS the next ß sentence while that stream lasts, all
+              other slots the main sequence.
+  starter     the starter lines meet the minimums STARTER_MIN (per character, over
+              the first 20 lines and over all of them) and STARTER_LINES (lines
+              that contain a character); the letter-pair target of the design is
+              deliberately not required.
   history     ids 0001-0800 keep text and lang of de-core@2: checked against the
               snapshot data/prompts/de-core@2.json, and the snapshot against the git
               commit that published de-core@2 (when git is available).  Every id of
@@ -32,8 +44,9 @@ Rules
   duplicates  no two texts equal; word rows only that.  Among the sentences: no two
               equal ignoring case and punctuation; no near-duplicates: pairs inside ids
               0001-0800 with the de-core@2 rule (only pairs that involve ids
-              0161-0800), every pair that involves an addition or a ß sentence with the
-              de-core@3 rule (build_prompts.similar).
+              0161-0800), every pair that involves an addition, a ß sentence or a
+              starter sentence with the de-core@3 rule (build_prompts.similar;
+              build_prompts.read_streams also compares starter sentences with rows).
   variety     the main sequence from its position 161 on: no two neighbours of the
               same category or with the same first word; at most one digit-heavy line
               (3+ digits) among any four neighbours.  Blocks from 9 on (number rows are
@@ -79,7 +92,12 @@ import build_prompts as B  # noqa: E402
 SNAPSHOT_COMMIT = "41764891cce494e7af75bd99bc7c0eeb0dff6b47"   # published de-core@2
 SNAPSHOT3_COMMIT = "20b44f18ff02420068236d68c4ac39a26f295a1c"  # published de-core@3
 SNAPSHOT4_COMMIT = "13c3a1bac72bb606828aa0e3f1d1803b996f6df1"  # published de-core@4
-SNAPSHOT5_COMMIT = "5734f0a7633cd841b283a889b8e0f0fb8b2f7452"  # published de-core@5
+# published de-core@5 in its final form (data/prompts/de-core@5.json); first published in
+# 43a23be, whose file differs only in the form of the "streams" line
+SNAPSHOT5_COMMIT = "9f12aed1976ffd89036a6d4b2b36dd9e9c293629"
+# the commit that publishes de-core@6: fill in its full hash once it exists; until then the
+# check that every published id of de-core@6 keeps its text and lang is skipped (with a note)
+SNAPSHOT6_COMMIT = ""
 BLOCK = B.BLOCK
 N_OLD, N_FROZEN, N_V1 = B.N_OLD, B.N_FROZEN, 160
 UMLAUTS = "äöüÄÖÜß"
@@ -95,6 +113,23 @@ COVERAGE_BY = 800
 TOP_PAIRS = ("en er ch de ei nd te in ie ge es un ne st re he be se ng di ha it ti is an ar le ur au sc "
              "ra hr ni nt al ns ma el em ke lt ri rs ic ll sp ve ro la ld ab mi ze wi ru ss da si li ol").split()
 COMBOS = "sch ch ck tz st sp ei ie eu äu au ung heit keit lich".split()
+
+# design minimums of the starter set: characters -> (each in the first 20 lines, each in all 50)
+STARTER_FIRST = 20
+STARTER_MIN = {
+    "ÄÖÜ": (2, 6),                  # capital umlauts
+    "äöüß": (4, 12),                # small umlauts and ß
+    "jqxy": (2, 6),                 # rare letters
+    DIGITS: (2, 6),
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ": (1, 3),
+    ".,": (4, 4),
+    "?!": (2, 5),
+    ":": (1, 5),
+    ";-()\"'": (1, 3),
+    "€%&+=/@#": (0, 1),
+}
+# lines (of all 50) that contain the character, or any digit for DIGITS
+STARTER_LINES = {"ß": 8, "Ä": 5, "Ö": 5, "Ü": 5, DIGITS: 15}
 
 
 def counts(texts):
@@ -115,20 +150,36 @@ def line(label, chars, c):
     return f"  {label:<8}" + " ".join(f"{ch}:{c.get(ch, 0)}" for ch in chars)
 
 
+def git_show(commit, errs):
+    """The prompt file as of a commit, or None.  No git, or a shallow clone that may lack the
+    commit, gives a note; a full history without the commit (a typo, a hash gone stale after
+    a rebase) is an error, so a pinned check never turns silently into a note."""
+    def run(*args):
+        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, timeout=30)
+    try:
+        if run("rev-parse", "--git-dir").returncode != 0:
+            return None, "git history not available"
+        git = run("show", f"{commit}:web/prompts/de-core.json")
+        if git.returncode == 0:
+            return git.stdout.decode("utf-8"), None
+        if run("rev-parse", "--is-shallow-repository").stdout.strip() == b"true":
+            return None, "shallow git clone"
+    except (OSError, subprocess.SubprocessError):
+        return None, "git not available"
+    errs.append(f"commit {commit} or its web/prompts/de-core.json not found in git")
+    return None, None
+
+
 def compare_with_git(path, commit, name, errs):
     raw = path.read_text(encoding="utf-8")
-    try:
-        git = subprocess.run(["git", "-C", str(ROOT), "show", f"{commit}:web/prompts/de-core.json"],
-                             capture_output=True, timeout=30)
-        if git.returncode == 0:
-            if git.stdout.decode("utf-8") != raw:
-                errs.append(f"snapshot {path.name} differs from {name} in git ({commit[:7]})")
-            else:
-                print(f"snapshot matches {name} in git commit {commit[:7]}")
+    pub, why = git_show(commit, errs)
+    if pub is not None:
+        if pub != raw:
+            errs.append(f"snapshot {path.name} differs from {name} in git ({commit[:7]})")
         else:
-            print(f"note: git history not available, {path.name} not compared with git")
-    except (OSError, subprocess.SubprocessError):
-        print(f"note: git not available, {path.name} not compared with git")
+            print(f"snapshot matches {name} in git commit {commit[:7]}")
+    elif why:
+        print(f"note: {why}, {path.name} not compared with git")
     return raw
 
 
@@ -162,29 +213,44 @@ def check_history(prompts, errs):
     return snap, {pid: cat for pid, _, _, cat in accepted}
 
 
-def check_published5(by_id, errs):
-    """Every id of de-core@5 as published keeps its text and lang (read from git: the stream
-    files can change together with the set, this cannot)."""
-    try:
-        git = subprocess.run(["git", "-C", str(ROOT), "show", f"{SNAPSHOT5_COMMIT}:web/prompts/de-core.json"],
-                             capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        print("note: git not available, ids of de-core@5 not compared with git")
+def check_published(by_id, commit, name, errs):
+    """Every id of a set as published keeps its text and lang (read from git: the stream
+    files can change together with the set, this cannot).  An empty commit: not published yet."""
+    if not commit:
+        print(f"note: {name} has no published commit yet (SNAPSHOT6_COMMIT), its ids not compared with git")
         return
-    if git.returncode != 0:
-        print("note: git history not available, ids of de-core@5 not compared with git")
+    raw, why = git_show(commit, errs)
+    if raw is None:
+        if why:
+            print(f"note: {why}, ids of {name} not compared with git")
         return
-    pub = json.loads(git.stdout.decode("utf-8"))["prompts"]
+    pub = json.loads(raw)["prompts"]
     bad = [p["id"] for p in pub if (by_id.get(p["id"]) or {}).get("text") != p["text"]
            or by_id[p["id"]].get("lang") != p["lang"]]
     for pid in bad[:10]:
-        errs.append(f"{pid} changed or missing against de-core@5 in git ({SNAPSHOT5_COMMIT[:7]})")
+        errs.append(f"{pid} changed or missing against {name} in git ({commit[:7]})")
     if not bad:
-        print(f"all {len(pub)} ids of de-core@5 in git commit {SNAPSHOT5_COMMIT[:7]} keep text and lang")
+        print(f"all {len(pub)} ids of {name} in git commit {commit[:7]} keep text and lang")
+
+
+def check_starter(texts, errs):
+    """The design minimums of the starter set (texts in file order)."""
+    for chars, (first, every) in STARTER_MIN.items():
+        for label, ts, m in ((f"first {STARTER_FIRST}", texts[:STARTER_FIRST], first), ("all", texts, every)):
+            c = counts(ts)
+            for ch in chars:
+                if c.get(ch, 0) < m:
+                    errs.append(f"starter, {label} lines: '{ch}' occurs {c.get(ch, 0)}x, need >= {m}")
+    for chars, m in STARTER_LINES.items():
+        k = sum(any(ch in t for ch in chars) for t in texts)
+        if k < m:
+            errs.append(f"starter: {'a digit' if chars == DIGITS else repr(chars)} in {k} lines, need >= {m}")
 
 
 def check_streams(data, prompts, errs):
-    """Returns (main prompts in their order, eszett ids, row ids, {id: category} of the streams)."""
+    """Returns (main prompts in their order, eszett ids, row ids, starter ids, {id: category} of
+    the streams).  prompts: the set without its starter lines (de-core@5's prompts); data: the
+    whole file."""
     compare_with_git(B.SNAPSHOT4_PATH, SNAPSHOT4_COMMIT, B.MAIN_SET, errs)
     main4 = json.loads(B.SNAPSHOT4_PATH.read_text(encoding="utf-8"))["prompts"]
     if set(data) != {"set", "streams", "prompts"}:
@@ -192,12 +258,12 @@ def check_streams(data, prompts, errs):
     if data.get("streams") != B.stream_ranges():
         errs.append(f"streams {data.get('streams')!r}, expected {B.stream_ranges()!r}")
     try:
-        eszett, rows = B.read_streams([p["text"] for p in main4])
+        eszett, rows, starter = B.read_streams([p["text"] for p in main4])
     except (ValueError, AssertionError) as e:
         errs.append(f"stream files: {e}")
-        return main4, set(), set(), {}
-    by_id = {p.get("id"): p for p in prompts}
-    for ranges, lines in ((B.ESZETT_IDS, eszett), (B.ROW_IDS, rows)):
+        return main4, set(), set(), set(), {}
+    by_id = {p.get("id"): p for p in data.get("prompts", [])}
+    for ranges, lines in ((B.ESZETT_IDS, eszett), (B.ROW_IDS, rows), (B.STARTER_IDS, starter)):
         ids = B.stream_ids(ranges)
         if [e[0] for e in lines] != ids or any(a <= B.N_MAIN for a, _ in ranges):
             errs.append(f"ranges {ranges}: {len(ids)} ids after de-core-{B.N_MAIN:04d} for {len(lines)} lines")
@@ -205,7 +271,8 @@ def check_streams(data, prompts, errs):
             p = by_id.get(pid)
             if p is None or (p.get("text"), p.get("lang")) != (text, lang):
                 errs.append(f"{pid}: expected {text!r}/{lang}, got {p and (p.get('text'), p.get('lang'))!r}")
-    check_published5(by_id, errs)
+    check_published(by_id, SNAPSHOT6_COMMIT, B.SET_NAME, errs)
+    check_starter([t for _, t, _, _ in starter], errs)
     esz_ids, row_ids = [e[0] for e in eszett], [e[0] for e in rows]
     stream = set(esz_ids) | set(row_ids)
     main = [p for p in prompts if p.get("id") not in stream]
@@ -231,7 +298,24 @@ def check_streams(data, prompts, errs):
     for p in prompts[:N_FROZEN]:
         if p.get("id") in stream:
             errs.append(f"{p['id']}: a stream line in the frozen positions 1-{N_FROZEN}")
-    return main4, set(esz_ids), set(row_ids), {pid: cat for pid, _, _, cat in eszett + rows}
+    return (main4, set(esz_ids), set(row_ids), {e[0] for e in starter},
+            {pid: cat for pid, _, _, cat in eszett + rows + starter})
+
+
+def check_base(prompts, errs):
+    """Without the starter lines the set is de-core@5 exactly (snapshot, checked against git), and
+    the starter lines follow it.  Returns the number of prompts of de-core@5 at the head of the set."""
+    snap5 = json.loads(compare_with_git(B.SNAPSHOT5_PATH, SNAPSHOT5_COMMIT, B.BASE_SET, errs))
+    base = snap5["prompts"]
+    if snap5.get("set") != B.BASE_SET or snap5.get("streams") != B.stream_ranges(B.BASE_STREAMS):
+        errs.append(f"{B.SNAPSHOT5_PATH.name}: not the set {B.BASE_SET} with streams {B.BASE_STREAMS}")
+    if prompts[:len(base)] != base:
+        k = next((i for i, (x, y) in enumerate(zip(prompts, base)) if x != y), min(len(prompts), len(base)))
+        errs.append(f"positions 1-{len(base)} are not {B.BASE_SET}: first difference at position {k + 1}")
+    tail = [p.get("id") for p in prompts[len(base):]]
+    if tail != B.stream_ids(B.STARTER_IDS):
+        errs.append(f"after position {len(base)} the set must hold the starter lines in file order, nothing else")
+    return len(base)
 
 
 def main():
@@ -251,6 +335,7 @@ def main():
         errs.append(f"set must be {B.SET_NAME!r}, got {data.get('set')!r}")
     prompts = data.get("prompts", [])
     n = len(prompts)
+    starter_all = set(B.stream_ids(B.STARTER_IDS))
 
     # ---- format
     seen_text, ids = set(), []
@@ -258,8 +343,9 @@ def main():
         if set(p) != {"id", "text", "lang", "block"}:
             errs.append(f"#{i + 1}: fields must be exactly id,text,lang,block (got {sorted(p)})")
         ids.append(p.get("id"))
-        if p.get("block") != i // BLOCK + 1:
-            errs.append(f"#{i + 1}: block {p.get('block')!r}, expected {i // BLOCK + 1}")
+        want = B.STARTER_BLOCK if p.get("id") in starter_all else i // BLOCK + 1
+        if p.get("block") != want:
+            errs.append(f"#{i + 1}: block {p.get('block')!r}, expected {want}")
         if p.get("lang") not in ("de", "en"):
             errs.append(f"#{i + 1}: lang {p.get('lang')!r}")
         t = p.get("text", "")
@@ -276,19 +362,21 @@ def main():
     if sorted(ids) != [f"de-core-{k:04d}" for k in range(1, n + 1)]:
         dup = [x for x, c in Counter(ids).items() if c > 1]
         errs.append(f"ids must be de-core-0001..{n:04d}, each once (duplicates: {dup[:5]})")
-    if n % BLOCK:
-        print(f"note: last block {n // BLOCK + 1} has {n % BLOCK} lines")
+    n_main = sum(pid not in starter_all for pid in ids)
+    if n_main % BLOCK:
+        print(f"note: last block {n_main // BLOCK + 1} has {n_main % BLOCK} lines")
 
     # ---- history and streams
     snap, new_cats = check_history(prompts, errs)
-    main4, esz_ids, row_ids, stream_cats = check_streams(data, prompts, errs)
+    n5 = check_base(prompts, errs)
+    main4, esz_ids, row_ids, starter_ids, stream_cats = check_streams(data, prompts[:n5], errs)
     new_cats.update(stream_cats)
     texts = [p.get("text", "") for p in prompts]
     langs = [p.get("lang") for p in prompts]
     num = [int(p["id"][-4:]) if str(p.get("id", "")).startswith("de-core-") else 0 for p in prompts]
     cats = [new_cats.get(p.get("id")) or B.derived_category(p.get("text", "") or " ", p.get("lang")) for p in prompts]
     is_row = [p.get("id") in row_ids for p in prompts]
-    is_stream = [p.get("id") in esz_ids or r for p, r in zip(prompts, is_row)]
+    is_stream = [p.get("id") in esz_ids or p.get("id") in starter_ids or r for p, r in zip(prompts, is_row)]
 
     # ---- duplicates (exact texts above; the rest for sentences only)
     keys = [B.norm_key(t) for t in texts]
@@ -317,6 +405,12 @@ def main():
                     errs.append(f"#{i + 1} ({prompts[i]['id']}) nearly duplicates #{a + 1}: {texts[i]!r} / {texts[a]!r}")
         index.add(texts[i])
         pos_of.append(i)
+
+    # ---- from here on the woven set without block 0 (de-core@5's positions): every per-block
+    # rule and statistic ignores the starter lines
+    n_all, texts_all = n, texts
+    n = n5
+    texts, langs, cats, is_stream = texts[:n], langs[:n], cats[:n], is_stream[:n]
 
     # ---- variety: neighbours in the main sequence (after its frozen positions)
     mt = [p["text"] for p in main4]
@@ -441,26 +535,27 @@ def main():
             print("reproduced byte for byte by build_prompts.py")
 
     # ---- report
-    print(f"{path.name}: {n} prompts ({len(new_idx)} sentences added after de-core@2, "
-          f"{len(esz_ids)} ß sentences, {len(row_ids)} word rows), "
-          f"{langs.count('en')} english, lengths {min(map(len, texts))}-{max(map(len, texts))}")
+    print(f"{path.name}: {n_all} prompts ({len(new_idx)} sentences added after de-core@2, "
+          f"{len(esz_ids)} ß sentences, {len(row_ids)} word rows, {len(starter_ids)} starter sentences "
+          f"in block {B.STARTER_BLOCK}), {langs.count('en')} english, "
+          f"lengths {min(map(len, texts_all))}-{max(map(len, texts_all))}")
     print("categories from position 161: " + " ".join(f"{k}:{v}" for k, v in sorted(Counter(cats[N_FROZEN:]).items())))
-    print(f"all {n}")
-    call = counts(texts)
+    print(f"all {n_all}")
+    call = counts(texts_all)
     print(line("lower", LOWER, call))
     print(line("upper", UPPER, call))
     print(line("digits", DIGITS, call))
     print(line("signs", PUNCT + SIGNS + RARE_SIGNS, call))
     snap_texts = [p["text"] for p in snap]
     print(f"rare characters, positions {B.N_FROZEN + 1}-{B.N_FROZEN + 200}:")
-    for label, ts in (("de-core@2", snap_texts), (B.SET_NAME, texts)):
+    for label, ts in (("de-core@2", snap_texts), (B.BASE_SET, texts)):
         c = Counter(ch for t in ts[B.N_FROZEN:B.N_FROZEN + 200] for ch in t if ch in B.RARE)
         print(f"  {label:<10}" + " ".join(f"{ch}:{c[ch]}" for ch in B.RARE))
     print("rare characters per 100 prompts:")
     B.print_rare_table(texts, 0, n)
     print(f"{B.MAIN_SET} order (the main sequence):")
     B.print_focus(mt)
-    print(f"{B.SET_NAME}, the writer's next {B.FOCUS_A} prompts (count/minimum; floors from NEXT_SHORT: "
+    print(f"{B.BASE_SET} positions {a0 + 1}-{a1} (count/minimum; floors from NEXT_SHORT: "
           + " ".join(f"{k}:{v}" for k, v in B.NEXT_SHORT.items()) + "):")
     B.print_next(texts)
     print("reported, not required: neighbours next to a stream line with the same "

@@ -87,7 +87,7 @@ async function unit() {
       await page.click('a[data-route="erfassen"]');
       await page.waitForSelector('#cap[data-state="write"]');
       await page.waitForTimeout(150);
-      L.check('Lena: own progress, starts at line 1 with the first prompt', (await writerNow()) === 'Lena Weiß' && (await page.textContent('#cap-total')) === '' && /Block 1 · Zeile 1 von/.test(await page.textContent('#cap-progress')) && (await promptNow()) === first);
+      L.check('Lena: own progress, starts at line 1 with the first prompt', (await writerNow()) === 'Lena Weiß' && (await page.textContent('#cap-total')) === '' && /^Startsätze · Zeile 1 von/.test(await page.textContent('#cap-progress')) && (await promptNow()) === first);
       await line();
       L.check('Lena: "1 Zeile geschrieben"', (await page.textContent('#cap-total')) === '1 Zeile geschrieben', await page.textContent('#cap-total'));
       const lena = (await L.lines(page)).map((e) => e.record).find((r) => r.writer_id === 'lena-weiss');

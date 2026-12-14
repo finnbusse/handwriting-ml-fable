@@ -79,7 +79,7 @@ async function run(browser, server, tag, viewport, dsf, colorScheme) {
   await shoot(page, '06-pause');
   await L.settle(page);
   await page.click('#pause-ok');
-  // Finish block 1: mark all but the current prompt as done.
+  // Finish the first block (the starter sentences, block 0): mark all but the current prompt as done.
   await page.evaluate(() => {
     const app = window.__hw.app;
     const cur = document.getElementById('cap-prompt').textContent;
