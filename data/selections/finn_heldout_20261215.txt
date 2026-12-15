@@ -1,0 +1,35 @@
+# The 31 lines the main writer wrote on 2026-12-15, in written order.
+# Held out (--held-out-ids) by the candidate runs for the next model of that
+# writer: no model trained before that day has seen them, so the standing
+# model and every candidate are compared on the same unseen lines.
+41da7226-cfab-4c81-b595-bd69ef684fd3
+9b51d80a-5fb3-441e-bb1f-70f6b7704bc5
+7c20a9e7-4608-4e07-bdb6-8053544d737f
+afa57514-0209-44d5-9502-181304969c40
+10920606-1dea-4ce6-b618-7443d150b89a
+717f3fdc-4fb3-4935-b658-f22e990d7180
+5615ae2e-9e86-42ea-bdb1-910257e1653c
+bd548327-0ad7-4fb8-bd2e-85c4cc5ee705
+955dd74a-0323-4a53-ba26-4044697a126d
+c81fae9e-0ce8-4765-8947-c3879724301e
+17191cf3-9ed7-4b9c-be69-73b19a9f2b85
+c6953841-eba9-45a6-8fee-582df6fe88bf
+4b1273de-bf0c-401d-94c4-fc1fb9a0b2f4
+fa9efd3d-301c-4b81-9153-34b9c6c946cb
+bcd6131e-83fb-4bca-9067-0f1092a28d91
+77ced950-d469-4b51-9eab-60bfebff450a
+7f2ec8c3-4ba0-4d6a-87cd-8926553cb8c6
+61a84485-ad56-4ead-91a0-ff35765bf87e
+ae343015-633d-4c5e-9bea-a66d126f97e6
+c1fbb89f-44c6-490b-92b2-61115d5c7903
+68192893-be62-49c5-a69d-c41239c3d6d5
+0a87050a-0aa3-4358-9089-82c643651d76
+3ac167e6-39a2-466f-a05c-979c91dcf0b2
+3cbb5ba8-d35b-4793-bfbc-d061bb7258d4
+80afd0f1-d6a0-4f62-b4ac-60f440570e75
+5010424d-27c1-47e5-ad8b-5c28dbec93db
+3e1ddaa7-665c-4b30-8cb3-9e4a6862fc3d
+347cdda0-476f-41bf-a8e0-c88073784565
+ffa49fcc-fed9-477d-968b-4ac5f5624627
+7925cdd3-a808-4076-8707-5d58aff760c6
+482a3e7d-064c-4b38-8b3e-a38027ff0927
