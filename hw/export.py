@@ -81,6 +81,9 @@ def export(model_dir: str, out_dir: str, dtype: str = "float16") -> dict:
                     for k in ("epoch", "val_real", "val_composed", "data", "base") if k in meta},
         "tensors": tensors,
     }
+    if (meta.get("sampling") or {}).get("bias_mode"):  # a calibrated model (hw/calibrate.py): how the browser applies the bias
+        manifest["bias_mode"] = meta["sampling"]["bias_mode"]
+        manifest["sampling"] = meta["sampling"]
     with open(os.path.join(out_dir, "model.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=1, allow_nan=False)
     return {"bytes": len(blob), "max_abs_error": worst, "tensors": len(tensors)}

@@ -131,7 +131,7 @@ SIZE_TEXTS = [
 ]
 
 
-def measure_size(syn, biases=SIZE_BIASES, seed: int = 7) -> dict | None:
+def measure_size(syn, biases=SIZE_BIASES, seed: int = 7, bias_mode: str = "both") -> dict | None:
     """The x-height the model really writes at each legibility setting, in the
     writer's x-heights: {"bias": [...], "xh": [...]}.
 
@@ -144,7 +144,8 @@ def measure_size(syn, biases=SIZE_BIASES, seed: int = 7) -> dict | None:
     out = []
     for b in biases:
         sizes = []
-        for ink in syn.write(SIZE_TEXTS, bias=float(b), seed=seed, tries=1):
+        mode = {} if bias_mode == "both" else {"bias_mode": bias_mode}
+        for ink in syn.write(SIZE_TEXTS, bias=float(b), seed=seed, tries=1, **mode):
             ink.points[:, :2] /= xh_model
             probe = ink.copy(kind="line")
             a, c, _ = prep.baseline(probe)
@@ -212,11 +213,15 @@ def layout(pieces_by_paragraph: list[list[Ink]], width: float = 84.0, line_heigh
 
 
 def write_page(syn, text: str, width: float = 84.0, line_height: float = 6.5, bias: float = 0.8,
-               seed: int | None = None, max_chars: int = MAX_PIECE_CHARS) -> Page:
+               seed: int | None = None, max_chars: int = MAX_PIECE_CHARS, bias_mode: str | None = None) -> Page:
+    """`bias_mode`: None = the mode stored with the model (meta "sampling"), else "both" or "spread"."""
     clean = "\n".join(syn.charset.normalize(line) for line in text.split("\n"))
     paragraphs = split_pieces(clean, max_chars)
     flat = [p for para in paragraphs for p in para]
-    inks = syn.write(flat, bias=bias, seed=seed) if flat else []
+    if bias_mode is None:
+        bias_mode = (syn.meta.get("sampling") or {}).get("bias_mode", "both")
+    mode = {} if bias_mode == "both" else {"bias_mode": bias_mode}
+    inks = syn.write(flat, bias=bias, seed=seed, **mode) if flat else []
     xh = float(syn.meta["xh_model"])
     done, it = [], iter(inks)
     for para in paragraphs:

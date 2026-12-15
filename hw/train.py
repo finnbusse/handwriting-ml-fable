@@ -743,6 +743,9 @@ def main(argv=None, hooks=None):
     ap.add_argument("--ema", type=float, default=0.995,
                     help="decay of the running average of the weights that is evaluated and saved (0 = off)")
     ap.add_argument("--sample-every", type=int, default=5)
+    ap.add_argument("--calibrate-sampling", action="store_true",
+                    help="after training, pick the sampling setting (bias and how it acts) that writes this model's "
+                         "first attempts most cleanly and record it in the meta as \"sampling\" (hw/calibrate.py)")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max-minutes", type=float, default=0, help="stop after this many minutes (0 = no limit)")
@@ -1350,10 +1353,19 @@ def main(argv=None, hooks=None):
     if os.path.exists(best_meta):
         from .page import measure_size
 
-        table = measure_size(Synthesizer.load(os.path.join(args.out, "best")))
+        kept_syn = Synthesizer.load(os.path.join(args.out, "best"))
+        sampling = None
+        if getattr(args, "calibrate_sampling", False):
+            from . import calibrate
+
+            sampling = calibrate.calibrate(kept_syn)
+            print("sampling:", json.dumps(sampling))
+        table = measure_size(kept_syn, **({"bias_mode": sampling["bias_mode"]} if sampling else {}))
         with open(best_meta, encoding="utf-8") as f:
             kept = json.load(f)
         kept["size_by_bias"] = table
+        if sampling:
+            kept["sampling"] = sampling
         with open(best_meta, "w", encoding="utf-8") as f:
             json.dump(kept, f, ensure_ascii=False, indent=1)
         print("letter size by legibility setting:", json.dumps(table))

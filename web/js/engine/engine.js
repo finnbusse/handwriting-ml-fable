@@ -119,6 +119,9 @@ export class HandwritingModel {
     this.mu = manifest.mu;
     this.std = manifest.std;
     this.xhModel = manifest.xh_model ?? 100;
+    // how the legibility setting acts (hw/model.py: BIAS_MODES): 'both' sharpens the mixture weights and narrows
+    // the spread, 'spread' narrows the spread only; a model says which one it was calibrated for (hw/calibrate.py)
+    this.biasMode = manifest.bias_mode === 'spread' ? 'spread' : 'both';
     this.gapXh = manifest.gap_xh ?? [2.9, 0.8];
     this.index = new Map();
     let i = 1;
@@ -161,9 +164,9 @@ export class HandwritingModel {
 
   /** Start writing `text` (already a single piece, see layout.js for pages).
    *  kernel: null forces JavaScript.  One run at a time per kernel. */
-  begin(text, { bias = 0.8, kernel = this.kernel } = {}) {
+  begin(text, { bias = 0.8, kernel = this.kernel, biasMode = this.biasMode } = {}) {
     const norm = this.normalize(text);
-    return new Run(this, text, norm, this.encode(norm + this.sentinel), [...this.sentinel].length, bias, kernel);
+    return new Run(this, text, norm, this.encode(norm + this.sentinel), [...this.sentinel].length, bias, kernel, biasMode);
   }
 }
 
@@ -182,10 +185,11 @@ export function createNormalizer(charset) {
 }
 
 export class Run {
-  constructor(model, text, norm, tokens, nTail, bias, kernel = null) {
+  constructor(model, text, norm, tokens, nTail, bias, kernel = null, biasMode = 'both') {
     const { H, K, V, M } = model;
     this.model = model; this.text = text; this.norm = norm; this.tokens = tokens;
     this.U = tokens.length; this.nTail = nTail; this.bias = bias;
+    this.sharpen = biasMode === 'spread' ? 1 : 1 + bias;     // factor on the mixture weights' logits
     this.kernel = kernel && kernel.fits(this.U) ? kernel : null;
     if (this.kernel) this.kernel.start(this);       // h, c, kappa, phi, head: views of the kernel's memory
     else {
@@ -315,7 +319,7 @@ export class Run {
 
     const mx = this.mix, bias = this.bias;
     let top = -Infinity;
-    for (let j = 0; j < M; j++) { mx.pi[j] = mx.logit[j] * (1 + bias); if (mx.pi[j] > top) top = mx.pi[j]; }
+    for (let j = 0; j < M; j++) { mx.pi[j] = mx.logit[j] * this.sharpen; if (mx.pi[j] > top) top = mx.pi[j]; }
     let sum = 0;
     for (let j = 0; j < M; j++) { mx.pi[j] = Math.exp(mx.pi[j] - top); sum += mx.pi[j]; }
     let comp = M - 1, cum = 0;
