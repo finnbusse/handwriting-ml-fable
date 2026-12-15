@@ -1,0 +1,18 @@
+{
+ "description": "Shared base with a small share of the main writer: every BRUSH writer except the test panel's (158 of 170) and the main writer of the capture app at 10 % of the items instead of 30 % (brush-finn.json). The main writer's lines are the only German ones; at 30 % the base writes German text largely in that one hand. Writer names only (docs/SPEC.md 3.3).",
+ "groups": [
+  {
+   "name": "brush",
+   "writers": "brush-all-but-panel",
+   "panel": "data/panels/brush12.json",
+   "share": 0.9
+  },
+  {
+   "name": "finn",
+   "writers": [
+    "finn"
+   ],
+   "share": 0.1
+  }
+ ]
+}
