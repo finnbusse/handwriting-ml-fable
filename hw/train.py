@@ -678,6 +678,48 @@ def score_held_out(model, inks: list[Ink], report: dict, held: set, charset: Cha
             "pieces": len(items), "points": n, "lines": len(c.val_lines)}
 
 
+def replay_items(epoch_items: int, share: float) -> int:
+    """How many of an epoch's items come from the rehearsed writers (--replay):
+    at least one, and at least one is left for the writer of the run."""
+    return min(max(round(epoch_items * share), 1), epoch_items - 1)
+
+
+def resolve_replay(path: str, brush_cache: str | None, writer: str, panel_file: str | None = None,
+                   n_writers: int = 0, seed: int = 0) -> tuple[list[dict], list[str]]:
+    """The groups of the mix file `path` as rehearsed next to `writer`
+    (--replay): without the writer itself and without every writer of a test
+    panel (data/panels/, the panels the mix names and `panel_file`), since an
+    adapter must never have seen the hands it is tested on; with `n_writers`
+    > 0 only that many writers per group, drawn with `seed`.  Returns (groups
+    as mix.resolve gives them, the panel files whose held-out sentences have
+    to be left out).  Raises ValueError when a group is left empty."""
+    spec = mix.load(path)
+    groups = mix.resolve(spec, brush_cache)
+    extra = mix.panels_named(spec) + ([panel_file] if panel_file else [])
+    on_panel = mix.panel_writers(extra)
+    rng = np.random.default_rng(seed + 104729)
+    for g in groups:
+        ws = [w for w in g["writers"] if w != writer and w not in on_panel]
+        if n_writers and len(ws) > n_writers:
+            ws = [ws[int(k)] for k in sorted(rng.permutation(len(ws))[:n_writers])]
+        if not ws:
+            raise ValueError(f"group {g['name']} has no writers left to rehearse")
+        g["writers"] = ws
+    return groups, sorted(set(on_panel.values()) | set(extra))
+
+
+def decay_adapter(adapter: dict, decay: float, lr: float):
+    """Decoupled weight decay on an adapter (--adapter-decay): every tensor is
+    multiplied by 1 - decay * lr.  The adapter holds differences to the base
+    only, so this pulls the merged weights towards the base.  A low-rank
+    difference is the product of two such tensors and so fades about twice as
+    fast as a plain one."""
+    f = 1.0 - decay * lr
+    with torch.no_grad():
+        for t in lora.parameters(adapter):
+            t.mul_(f)
+
+
 def main(argv=None, hooks=None):
     """Train.  `hooks` (optional, used by scripts/retrain.py to report progress):
     hooks.started(info) once the data is ready, hooks.epoch(info) after every
@@ -811,6 +853,23 @@ def main(argv=None, hooks=None):
     ob.add_argument("--brush-cache", default=None, metavar="DIR",
                     help="a cache of scripts/brush_prepare.py: --writer b<number> is then that BRUSH writer (lines "
                          "only, no older datasets, nothing fetched)")
+    rt = ap.add_argument_group("keeping what the base can write while adapting to one writer")
+    rt.add_argument("--replay", default=None, metavar="FILE",
+                    help="rehearse the base's writers while adapting: a mix file (hw/mix.py; data/mixes/) whose "
+                         "writers supply --replay-share of every epoch's items, so that characters the writer wrote "
+                         "once or never (capitals, digits, symbols) keep being trained.  Writers of a test panel and "
+                         "the writer of the run are never rehearsed.  Not with --mix")
+    rt.add_argument("--replay-share", type=float, default=0.15, metavar="S",
+                    help="share of every epoch's items that come from the --replay writers (default 0.15)")
+    rt.add_argument("--replay-writers", type=int, default=0, metavar="N",
+                    help="rehearse only N writers of every group of the --replay mix, drawn with --seed "
+                         "(0 = all; fewer are prepared faster)")
+    rt.add_argument("--adapter-decay", type=float, default=0.0, metavar="D",
+                    help="pull the adapter towards the base while training: after every step each adapter tensor "
+                         "is multiplied by 1 - D * learning rate (decoupled weight decay; a low-rank difference, "
+                         "the product of two tensors, fades about twice as fast).  What the lines keep pushing "
+                         "stays, what they do not support fades.  In the one trial so far it repaired no "
+                         "character and made the writing smaller.  0 = off (default)")
     mx = ap.add_argument_group("a shared base of many writers (docs/SPEC.md 3.3)")
     mx.add_argument("--mix", default=None, metavar="FILE",
                     help="train on the groups of writers this file names (hw/mix.py; data/mixes/), each writer "
@@ -820,6 +879,23 @@ def main(argv=None, hooks=None):
                          "adapters on those writers must never have seen them")
     args = ap.parse_args(argv)
     mix_groups = None
+    replay_groups = None
+    if args.adapter_decay < 0:
+        ap.error("--adapter-decay must not be negative")
+    if args.adapter_decay > 0 and args.adapter == "none":
+        ap.error("--adapter-decay pulls an adapter towards the base: give --adapter")
+    if args.replay:
+        if args.mix:
+            ap.error("--replay rehearses other writers next to one writer; not with --mix")
+        if not 0 < args.replay_share < 1:
+            ap.error("--replay-share must lie between 0 and 1")
+        if args.replay_writers < 0:
+            ap.error("--replay-writers must not be negative")
+        try:
+            replay_groups, replay_panels = resolve_replay(args.replay, args.brush_cache, args.writer, args.panel,
+                                                          args.replay_writers, args.seed)
+        except (OSError, ValueError) as e:
+            ap.error(f"--replay: {e}")
     if args.mix:
         if args.writer != MAIN_WRITER:
             ap.error("--mix names its writers; leave out --writer")
@@ -846,7 +922,7 @@ def main(argv=None, hooks=None):
                      "writers its adapters are tested on (--allow-panel-writers to do it anyway)")
         # every writer is read as a single-writer run with --lines-only --no-legacy would be: recorded in meta args
         args.lines_only = args.no_legacy = True
-    elif args.brush_cache:
+    elif args.brush_cache and (replay_groups is None or brush.is_writer(args.writer)):
         if not brush.is_writer(args.writer):
             ap.error(f"--brush-cache reads BRUSH writers: give --writer b<number>, not {args.writer!r}")
         if not brush.has_writer(args.brush_cache, args.writer):
@@ -962,7 +1038,8 @@ def main(argv=None, hooks=None):
                                         calibration=args.calibration, line_size=args.line_size,
                                         limit_lines=args.limit_lines, limit_order=args.limit_order, seed=args.seed,
                                         train_all=args.train_all, limit_ids=limit_ids, held_out_ids=held_out_ids,
-                                        brush_cache=args.brush_cache,
+                                        brush_cache=(args.brush_cache if replay_groups is None
+                                                     or brush.is_writer(args.writer) else None),
                                         **({} if args.resample == "time" else {"resample": args.resample}))
         few_shot = report.get("few_shot")
         # the held-out side: given (--held-out-ids, --panel), that of the full set (a few-shot run), or
@@ -979,6 +1056,18 @@ def main(argv=None, hooks=None):
         if args.dot_rule != "fixed":
             print("dot rule:", json.dumps(corpus.dot_fit), flush=True)
         val_real, val_comp = corpus.validation()
+    replay, meta_replay = None, None
+    if replay_groups is not None:
+        # the held-out sentences of the test panels are never trained on, whoever wrote them (as in a mix)
+        replay, _, mm = load_mix(replay_groups, args, base_stats, token, charset, mu, std,
+                                 mix.panel_texts(replay_panels, args.brush_cache))
+        meta_replay = {"file": args.replay, "share": args.replay_share,
+                       "groups": [{"name": g["name"], "share": g["share"], "writers": g["writers"]} for g in replay_groups],
+                       "n_writers": sum(len(g["writers"]) for g in replay_groups),
+                       "panel_texts_left_out": mm["panel_texts_left_out"],
+                       "seconds_to_prepare": mm["seconds_to_prepare"]}
+        print("replay:", json.dumps({k: meta_replay[k] for k in ("file", "share", "n_writers", "seconds_to_prepare")}),
+              flush=True)
     print("data:", json.dumps({**corpus.counts, "snapshot": report["data_snapshot"], "gap_xh": [round(g, 2) for g in corpus.gap],
                                "xh_model": round(report["xh_model"], 1), "step_xh": round(report["step_xh"], 4),
                                "calibration": args.calibration, "line_size": args.line_size,
@@ -1000,6 +1089,10 @@ def main(argv=None, hooks=None):
             # enough to trace a result back: every option, which recordings were there, which lines were held out
             "args": vars(args), "data_snapshot": report["data_snapshot"],
             "held_out_line_ids": sorted(i.id for i in corpus.val_lines)}
+    if meta_replay is not None:
+        meta["replay"] = meta_replay
+    if args.adapter_decay > 0:
+        meta["adapter_decay"] = args.adapter_decay
     if mix_groups is not None:
         # a base of many writers: xh_model, step_xh, gap_xh and tall_ratio above are medians over its writers
         meta["writer"] = "mix"
@@ -1239,7 +1332,11 @@ def main(argv=None, hooks=None):
         if stopped:
             break
         model.train()
-        items = corpus.epoch(args.epoch_items, args.real_share)
+        if replay is None:
+            items = corpus.epoch(args.epoch_items, args.real_share)
+        else:
+            n_replay = replay_items(args.epoch_items, args.replay_share)
+            items = corpus.epoch(args.epoch_items - n_replay, args.real_share) + replay.epoch(n_replay, args.real_share)
         run, pts, t_ep, norms, skipped, peak, low = 0.0, 0, time.time(), [], 0, {}, None
         for b in batches(items, args.batch, rng, weights=True):
             x, xl, tk, tl, w = to_dev(b)
@@ -1295,6 +1392,8 @@ def main(argv=None, hooks=None):
             with torch.no_grad():
                 for (W, rows), b in zip(boosted, before):
                     W[rows] = b + args.new_char_boost * (W[rows] - b)
+            if args.adapter_decay > 0:
+                decay_adapter(adapter, args.adapter_decay, opt.param_groups[0]["lr"])
             sched.step()
             if ema is not None:
                 # follows quickly at first; counted in steps, left out or not, as a continued run counts them
