@@ -167,13 +167,35 @@ def has_final_period(ink: Ink) -> bool:
     return any(x > rest_right - 1.5 for x in dots)     # a final letter's tail may reach past the dot
 
 
+RESAMPLE = ("time", "space")
+
+
+def by_path(ink: Ink) -> Ink:
+    """The ink with its own clock replaced by the length of the pen's path
+    (prep.arc_clock): resampled "in time" it then gets points at equal
+    distances, every pen step the same length."""
+    return ink.copy(meta=dict(ink.meta, t=prep.arc_clock(ink.points)))
+
+
 def resample_all(norm: list[Ink], step_xh: float, hint: dict | None = None,
-                 fit: set | None = None) -> tuple[list[Ink], dict]:
+                 fit: set | None = None, resample: str = "time") -> tuple[list[Ink], dict]:
     """Resample every source in time so that its median pen-down step is
     `step_xh` x-heights.  Sources differ in sampling rate, so each gets its own
     time step (found by a short secant search).  With `fit` (recording ids)
     the step of a source is found on those of its recordings only and applied
-    to all of them."""
+    to all of them.
+
+    `resample` "space" resamples along the pen's path instead of in time
+    (by_path): every pen step of a writer gets the same length and the
+    writer's speed, slow turns and fast connecting strokes alike, is gone from
+    the training data.  A hand whose step lengths vary widely (a fast cursive)
+    otherwise trains a mixture whose most likely components are the slow ones,
+    and sampling with a bias (which sharpens the mixture weights) then writes
+    it slowly, small and with too many points per letter."""
+    if resample not in RESAMPLE:
+        raise ValueError(f"resample: one of {', '.join(RESAMPLE)}, not {resample!r}")
+    if resample == "space":
+        norm = [by_path(i) for i in norm]
     by_src = collections.defaultdict(list)
     for ink in norm:
         by_src[ink.source].append(ink)
@@ -237,7 +259,7 @@ def points_per_char(inks: list[Ink], calibration: str = "letters") -> float:
 
 
 def calibrate(raw: list[Ink], base_stats: dict, verbose: bool = True, calibration: str = "letters",
-              line_size: str = "session", fit: set | None = None) -> tuple[list[Ink], dict]:
+              line_size: str = "session", fit: set | None = None, resample: str = "time") -> tuple[list[Ink], dict]:
     """Prepare the recordings so that they look to the network like its
     pretraining data in the two respects its attention mechanism depends on:
 
@@ -263,12 +285,15 @@ def calibrate(raw: list[Ink], base_stats: dict, verbose: bool = True, calibratio
     them as they are, like recordings that arrive after the model was made.
     The per-recording steps (cleaning, baseline, own x-height, the sanity
     filter) look at nothing but the recording itself either way.
+
+    `resample` "time" (the default) or "space": see resample_all.
     """
     norm, report = measure(raw, line_size, fit)
     target_ppc = base_stats["points_per_char"]
     step, hint = base_stats["step_median_xh"], None
     for _ in range(5):
-        inks, hint = resample_all(norm, step, hint, fit)
+        inks, hint = (resample_all(norm, step, hint, fit) if resample == "time"
+                      else resample_all(norm, step, hint, fit, resample=resample))
         # Real lines are the reference whenever there are enough of them, so that
         # every recipe (with or without the single words) sees the same lines.
         pool = inks if fit is None else [i for i in inks if i.id in fit]
@@ -285,6 +310,8 @@ def calibrate(raw: list[Ink], base_stats: dict, verbose: bool = True, calibratio
     report.update(calibration=calibration, line_size=line_size, resampling=hint, points_per_char=ppc,
                   step_xh=step, xh_model=base_step_model / step,
                   counts=dict(collections.Counter(i.source for i in inks)))
+    if resample != "time":                                     # a report of the default stays as it was
+        report["resample"] = resample
     if fit is not None:
         report["fit_recordings"] = len(fit)
     if verbose:
@@ -293,9 +320,10 @@ def calibrate(raw: list[Ink], base_stats: dict, verbose: bool = True, calibratio
 
 
 def calibrate_cached(raw: list[Ink], base_stats: dict, cache_dir: str, calibration: str = "letters",
-                     line_size: str = "session", fit: set | None = None) -> tuple[list[Ink], dict]:
+                     line_size: str = "session", fit: set | None = None,
+                     resample: str = "time") -> tuple[list[Ink], dict]:
     """calibrate() with a disk cache keyed by the recordings, the base
-    statistics, the two modes and the recordings it is fitted on."""
+    statistics, the modes and the recordings it is fitted on."""
     import hashlib
     import os
     import pickle
@@ -305,6 +333,8 @@ def calibrate_cached(raw: list[Ink], base_stats: dict, cache_dir: str, calibrati
         key.append([calibration, line_size])
     if fit is not None:                                        # a few-shot calibration never serves another
         key.append(["fit", sorted(fit)])
+    if resample != "time":                                     # the default keeps the key of existing caches
+        key.append(["resample", resample])
     h = hashlib.sha256(json.dumps(key, sort_keys=True).encode())
     for ink in sorted(raw, key=lambda i: i.id):
         h.update(f"{ink.id}:{len(ink)}:{ink.text}".encode())
@@ -313,6 +343,8 @@ def calibrate_cached(raw: list[Ink], base_stats: dict, cache_dir: str, calibrati
         with open(path, "rb") as f:
             return pickle.load(f)
     kw = {} if fit is None else {"fit": fit}                   # the call without a fit stays as it was
+    if resample != "time":
+        kw["resample"] = resample
     result = calibrate(raw, base_stats, verbose=False, calibration=calibration, line_size=line_size, **kw)
     os.makedirs(cache_dir, exist_ok=True)
     with open(path, "wb") as f:

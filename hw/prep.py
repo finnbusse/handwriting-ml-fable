@@ -412,6 +412,20 @@ def resample_time(ink: Ink, step: float) -> Ink:
     return ink.copy(points=np.array(out, dtype=np.float32), meta=meta)
 
 
+def arc_clock(points: np.ndarray) -> np.ndarray:
+    """A clock that runs with the pen's path instead of with time: per point
+    the distance travelled since the start of its stroke (plus a tiny tick
+    per point, so that it always increases).  resample_time with this clock as
+    the stroke's "t" puts the points at equal distances along the stroke:
+    every pen step gets the same length, whatever the writer's speed was
+    (dataset.calibrate, resample "space")."""
+    t = np.zeros(len(points), dtype=np.float64)
+    for s in stroke_slices(points):
+        d = np.hypot(np.diff(points[s, 0].astype(np.float64)), np.diff(points[s, 1].astype(np.float64)))
+        t[s] = np.concatenate([[0.0], np.cumsum(d + 1e-6)])
+    return t
+
+
 def pen_down_steps(points: np.ndarray) -> np.ndarray:
     d = np.hypot(np.diff(points[:, 0]), np.diff(points[:, 1]))
     return d[points[:-1, 2] < 0.5]

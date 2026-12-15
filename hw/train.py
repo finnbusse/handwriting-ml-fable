@@ -353,7 +353,8 @@ def load_corpus_inks(cache: str, base_stats: dict, token: str | None, fetch: boo
                      lines_only: bool = False, calibration: str = "letters", line_size: str = "session",
                      limit_lines: int | None = None, limit_order: str = "first", seed: int = 0,
                      train_all: bool = False, limit_ids: list[str] | None = None,
-                     held_out_ids: list[str] | None = None, brush_cache: str | None = None):
+                     held_out_ids: list[str] | None = None, brush_cache: str | None = None,
+                     resample: str = "time"):
     """The writer's recordings, prepared.  With `limit_lines` or `limit_ids`
     (a few-shot run) only the chosen training lines and the held-out lines are
     kept, and the preparation is fitted on the chosen lines alone
@@ -362,17 +363,20 @@ def load_corpus_inks(cache: str, base_stats: dict, token: str | None, fetch: boo
 
     `held_out_ids` replaces the split: exactly those lines are held out (see
     load_with_held_out) and report["held_out_ids"] names them.  `brush_cache`
-    reads a BRUSH writer (b<number>) from that cache (sources.load_all)."""
+    reads a BRUSH writer (b<number>) from that cache (sources.load_all).
+    `resample`: "time" or "space" (dataset.resample_all)."""
+    rs = {} if resample == "time" else {"resample": resample}      # the default calls exactly as before
     raw = sources.load_all(cache, token=token, fetch=fetch, extra=extra_sources, writer=writer, legacy=legacy,
                            lines_only=lines_only, brush_cache=brush_cache)
     raw, excluded = dataset.apply_exclusions(raw, dataset.load_exclusions())
     if held_out_ids is not None:
         inks, report = load_with_held_out(raw, base_stats, cache, held_out_ids, calibration, line_size,
-                                          limit_lines, limit_order, seed, limit_ids)
+                                          limit_lines, limit_order, seed, limit_ids, **rs)
         report["excluded"] = excluded
         report["data_snapshot"] = data_snapshot(raw)
         return inks, report
-    inks, report = dataset.calibrate_cached(raw, base_stats, cache, calibration=calibration, line_size=line_size)
+    inks, report = dataset.calibrate_cached(raw, base_stats, cache, calibration=calibration, line_size=line_size,
+                                            **rs)
     if limit_lines or limit_ids is not None:
         # the split is taken from the full set as a run without the limit prepares it, so that every n is
         # scored on the same held-out lines; then the n lines and those are prepared again, fitted on the n
@@ -381,7 +385,8 @@ def load_corpus_inks(cache: str, base_stats: dict, token: str | None, fetch: boo
             limit_lines, limit_order = len(train_ids), "ids"
         keep = set(train_ids) | held_out
         inks, report = dataset.calibrate_cached([r for r in raw if r.id in keep], base_stats, cache,
-                                                calibration=calibration, line_size=line_size, fit=set(train_ids))
+                                                calibration=calibration, line_size=line_size, fit=set(train_ids),
+                                                **rs)
         have = {i.id for i in inks}
         report = dict(report, few_shot={
             "limit_lines": limit_lines, "limit_order": limit_order,
@@ -400,7 +405,7 @@ def load_corpus_inks(cache: str, base_stats: dict, token: str | None, fetch: boo
 
 def load_with_held_out(raw: list[Ink], base_stats: dict, cache: str, held_out_ids, calibration: str,
                        line_size: str, limit_lines: int | None, limit_order: str, seed: int,
-                       limit_ids: list[str] | None):
+                       limit_ids: list[str] | None, resample: str = "time"):
     """Prepare `raw` with exactly the lines `held_out_ids` held out (--held-out-ids,
     --panel).  Nothing measured on the writer may come from them, so the
     preparation is always fitted on the training side only:
@@ -415,6 +420,7 @@ def load_with_held_out(raw: list[Ink], base_stats: dict, cache: str, held_out_id
 
     A held-out line the preparation drops stops the run (every run of a writer
     must be scored on the same lines); dropped training lines are recorded."""
+    rs = {} if resample == "time" else {"resample": resample}
     held = dataset.check_held_out(raw, held_out_ids)
     rest = {r.id for r in raw if r.id not in held}
     train_ids = None
@@ -423,12 +429,12 @@ def load_with_held_out(raw: list[Ink], base_stats: dict, cache: str, held_out_id
         limit_lines, limit_order = len(train_ids), "ids"
     elif limit_lines:
         candidates, _ = dataset.calibrate_cached(raw, base_stats, cache, calibration=calibration,
-                                                 line_size=line_size, fit=rest)
+                                                 line_size=line_size, fit=rest, **rs)
         train_ids, _ = dataset.few_shot_lines(candidates, limit_lines, limit_order, seed, held_out=held)
     fit = rest if train_ids is None else set(train_ids)
     keep = rest | held if train_ids is None else set(train_ids) | held
     inks, report = dataset.calibrate_cached([r for r in raw if r.id in keep], base_stats, cache,
-                                            calibration=calibration, line_size=line_size, fit=fit)
+                                            calibration=calibration, line_size=line_size, fit=fit, **rs)
     have = {i.id for i in inks}
     if held - have:
         raise ValueError(f"the preparation fitted on the training lines drops held-out lines {sorted(held - have)}; "
@@ -701,6 +707,9 @@ def main(argv=None, hooks=None):
     ap.add_argument("--line-size", choices=("session", "blend"), default="blend",
                     help="x-height of a recorded line: its session's median, or that median moved halfway towards "
                          "the line's own size, at most 15 %% (dataset.measure)")
+    ap.add_argument("--resample", choices=dataset.RESAMPLE, default="time",
+                    help="time = points at equal time steps (the pen's speed is kept); space = at equal distances "
+                         "along the path, every pen step the same length (dataset.resample_all).  Not with --mix")
     ap.add_argument("--max-points", type=int, default=dataset.MAX_POINTS,
                     help="longest training piece in points (the base model was trained on at most 700).  With "
                          "--calibration chars a character takes more points: at 700 the windows of real lines shrink "
@@ -798,6 +807,8 @@ def main(argv=None, hooks=None):
             given.append("--train-all")
         if given:
             ap.error(f"--mix holds out a fixed part of every writer itself; leave out {' '.join(given)}")
+        if args.resample != "time":
+            ap.error("--resample space is not yet supported with --mix")
         try:
             spec = mix.load(args.mix)
             mix_groups = mix.resolve(spec, args.brush_cache)
@@ -927,7 +938,8 @@ def main(argv=None, hooks=None):
                                         calibration=args.calibration, line_size=args.line_size,
                                         limit_lines=args.limit_lines, limit_order=args.limit_order, seed=args.seed,
                                         train_all=args.train_all, limit_ids=limit_ids, held_out_ids=held_out_ids,
-                                        brush_cache=args.brush_cache)
+                                        brush_cache=args.brush_cache,
+                                        **({} if args.resample == "time" else {"resample": args.resample}))
         few_shot = report.get("few_shot")
         # the held-out side: given (--held-out-ids, --panel), that of the full set (a few-shot run), or
         # dataset.split's
@@ -952,6 +964,7 @@ def main(argv=None, hooks=None):
             "window_chars": list(args.window_chars), "augment": list(args.augment),
             "dot_weight": args.dot_weight, "input_noise": args.input_noise, "calibration": args.calibration,
             "line_size": args.line_size, "max_points": args.max_points,
+            **({} if args.resample == "time" else {"resample": args.resample}),
             # enough to trace a result back: every option, which recordings were there, which lines were held out
             "args": vars(args), "data_snapshot": report["data_snapshot"],
             "held_out_line_ids": sorted(i.id for i in corpus.val_lines)}

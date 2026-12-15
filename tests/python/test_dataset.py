@@ -113,5 +113,43 @@ class Counting(unittest.TestCase):
         self.assertEqual(len(calls), 3)                                 # the repeated mode came from the cache
 
 
+    def test_resample_space_gives_steps_of_one_length(self):
+        """Along the path ("space") every pen step has about the same length,
+        whatever the speed; in time the fast part keeps its long steps."""
+        from hw import prep
+        t = np.linspace(0.0, 1.0, 400)
+        speed = np.where(t < 0.5, 0.2, 2.0)                     # slow, then ten times as fast
+        x = np.cumsum(speed) * 0.01
+        pts = np.column_stack([x, 0.3 * np.sin(8 * x), np.zeros_like(x)]).astype(np.float32)
+        pts[-1, 2] = 1.0
+        ink = Ink(pts, text="abcdef", kind="line", source="s", id="a")
+        timed, _ = dataset.resample_all([ink], 0.05)
+        spaced, used = dataset.resample_all([ink], 0.05, resample="space")
+        cv = lambda i: (lambda d: d.std() / d.mean())(prep.pen_down_steps(i.points))
+        self.assertGreater(cv(timed[0]), 0.5)
+        self.assertLess(cv(spaced[0]), 0.1)
+        self.assertAlmostEqual(used["s"]["median_step_xh"], 0.05, delta=0.002)
+        self.assertNotIn("t", spaced[0].meta)
+        with self.assertRaises(ValueError):
+            dataset.resample_all([ink], 0.05, resample="speed")
+
+    def test_resample_time_is_the_default_and_keeps_the_cache_key(self):
+        """calibrate_cached hands "space" on and keys its cache by it; the
+        default calls calibrate exactly as before (no resample argument)."""
+        calls = []
+
+        def fake(raw, base_stats, verbose=True, calibration="letters", line_size="session", **kw):
+            calls.append(kw)
+            return [], {"kw": kw}
+
+        raw = [word("abc")]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(dataset, "calibrate", fake):
+            dataset.calibrate_cached(raw, {"points_per_char": 26.0}, d)
+            dataset.calibrate_cached(raw, {"points_per_char": 26.0}, d, resample="time")
+            dataset.calibrate_cached(raw, {"points_per_char": 26.0}, d, resample="space")
+            self.assertEqual(len(os.listdir(d)), 2)
+        self.assertEqual(calls, [{}, {"resample": "space"}])
+
+
 if __name__ == "__main__":
     unittest.main()
