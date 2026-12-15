@@ -260,3 +260,33 @@ def test_the_logged_extremes_keep_a_value_that_is_not_a_number():
     assert math.isnan(larger(2.0, nan)) and math.isnan(larger(nan, 2.0)) and math.isnan(larger(None, nan))
     assert smaller(None, 2.0) == 2.0 and smaller(2.0, 3.0) == 2.0 and smaller(3.0, 2.0) == 2.0
     assert math.isnan(smaller(2.0, nan)) and math.isnan(smaller(nan, 2.0)) and math.isnan(smaller(None, nan))
+
+
+# ------------------------------------------------ how the sampling bias acts (hw/model.py: BIAS_MODES)
+def test_bias_mode_both_is_the_sampling_as_before_and_spread_differs():
+    """"both" draws exactly what the plain call draws; "spread" draws the same
+    random numbers but leaves the mixture weights as predicted; at bias 0 the
+    two are the same."""
+    model = tiny()
+    _, tokens, lengths = batch(b=2)
+    draw = lambda **kw: model.sample(tokens, lengths, max_steps=30, generator=torch.Generator().manual_seed(3), **kw)[0]
+    plain, both, spread = draw(bias=0.8), draw(bias=0.8, bias_mode="both"), draw(bias=0.8, bias_mode="spread")
+    assert all(torch.equal(a, b) for a, b in zip(plain, both))
+    assert not all(a.shape == b.shape and torch.equal(a, b) for a, b in zip(plain, spread))
+    assert all(torch.equal(a, b) for a, b in zip(draw(bias=0.0), draw(bias=0.0, bias_mode="spread")))
+    with pytest.raises(ValueError):
+        draw(bias=0.8, bias_mode="weights")
+
+
+def test_bias_mode_spread_keeps_the_mixture_weights(monkeypatch):
+    """With "spread" the component is drawn from softmax(pi_logit) itself."""
+    model = tiny()
+    _, tokens, lengths = batch(b=1)
+    seen = []
+    inner = torch.multinomial
+    monkeypatch.setattr(torch, "multinomial", lambda p, n, generator=None: (seen.append(p.clone()), inner(p, n, generator=generator))[1])
+    heads = []
+    hook = model.mixture.register_forward_hook(lambda m, i, o: heads.append(o.pi_logit.detach().clone()))
+    model.sample(tokens, lengths, bias=1.0, max_steps=4, generator=torch.Generator().manual_seed(0), bias_mode="spread")
+    hook.remove()
+    assert seen and all(torch.allclose(p, torch.softmax(h, dim=-1)) for p, h in zip(seen, heads))

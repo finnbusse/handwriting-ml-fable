@@ -36,6 +36,11 @@ MIXTURES = 20
 # here but not as letters there.
 MIN_STEPS_PER_CHAR = 8
 
+# How the sampling bias acts (SynthesisNetwork.sample): "both" = on the mixture
+# weights and the spread (Graves 2013, the app's engines), "spread" = on the
+# spread only
+BIAS_MODES = ("both", "spread")
+
 # The window's three layers are read through exp().  A window component that
 # has moved past the end of the text adds exactly zero to the window, so the
 # loss holds none of its numbers in place, and training the layers below can
@@ -242,7 +247,8 @@ class SynthesisNetwork(nn.Module):
     def sample(self, tokens: Tensor, text_len: Tensor, *, bias: float = 0.0,
                max_steps: int = 1500, eos_mode: str = "sample", n_tail: int = 0,
                prime: Tensor | None = None, prime_len: Tensor | None = None,
-               generator: torch.Generator | None = None, return_attention: bool = False):
+               generator: torch.Generator | None = None, return_attention: bool = False,
+               bias_mode: str = "both"):
         """Batched ancestral sampling.
 
         tokens (B,U) must already include the `n_tail` sentinel characters that
@@ -256,6 +262,18 @@ class SynthesisNetwork(nn.Module):
         of the exact step at which a stroke ends, so the pen would stay down
         and the writing would run off into waves.
 
+        The bias (Graves 2013, section 5.4) sharpens the mixture weights (pi
+        times 1 + bias) and narrows every component (sd times e^-bias).
+        `bias_mode` "spread" applies it to the spread only and draws the
+        component from the weights as predicted.  Sharpening the weights favours
+        the components the network finds most likely; for a hand whose pen
+        speed varies a lot (a fast cursive, many short steps at the turns and
+        long ones between) those are the slow ones, and the hand comes out
+        written slowly, small and with twice the points per letter, until the
+        window falls behind and skips characters (measured on stored panel
+        adapters, see data/studies/g3.json).  Both modes draw the same random
+        numbers in the same order.
+
         Neither stop rule applies during the first MIN_STEPS_PER_CHAR steps
         per character of the text to write (sentinel not counted).
 
@@ -268,6 +286,9 @@ class SynthesisNetwork(nn.Module):
           where       (T_i,) the character the window sat on at every point
           attention   (T_i,U_i), only with return_attention
         """
+        if bias_mode not in BIAS_MODES:
+            raise ValueError(f"bias_mode: one of {', '.join(BIAS_MODES)}, not {bias_mode!r}")
+        sharpen = 1.0 + bias if bias_mode == "both" else 1.0
         device = tokens.device
         B, U = tokens.shape
         onehot = self.onehot(tokens, text_len)
@@ -298,7 +319,7 @@ class SynthesisNetwork(nn.Module):
         for t in range(max_steps):
             h, phi, state = self.step(x, onehot, u, state)
             p = self.mixture(h)
-            pi = F.softmax(p.pi_logit * (1.0 + bias), dim=-1)
+            pi = F.softmax(p.pi_logit * sharpen, dim=-1)
             comp = torch.multinomial(pi, 1, generator=generator).squeeze(1)
             mu1, mu2 = p.mu1[ar, comp], p.mu2[ar, comp]
             sd1 = torch.exp(p.log_sd1[ar, comp] - bias)

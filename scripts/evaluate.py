@@ -18,7 +18,21 @@ follows how narrow the predicted spread is, see hw/train.py):
                  while the best one is sound and only lacks dots, best one
                  kept; hw/sampling.py: TRIES, TRIES_FOR_DOTS): share of pieces
                  still faulty, share still lacking a dot, mean attempts
-  size           stroke height and ink length per letter, generated / real
+  breakdown      share of first attempts that skipped a character, did not
+                 finish (the stop rule never fired), or came out with an absurd
+                 number of points per letter (hw/sampling.py); "drift" above
+                 is the fourth reason a piece fails
+  clean_stop     share of first attempts that finished and drew at most
+                 CLEAN_TAIL points after the window had reached the end of the
+                 text (tail_points: their median)
+  speed          points per letter of the first attempts, and that over the
+                 points per letter of the real lines (the preparation matches
+                 these to the base model): above 1 the pen moves slower than
+                 the hand it learnt
+  size           stroke height and ink length per letter, generated / real;
+                 height_ratio compares the height of whole lines (5 to 95 %
+                 of the points), which unlike the stroke height does not
+                 depend on how many letters one stroke joins
   style          ascender ratio, width per character, slant, word gap, pen
                  lifts per letter: generated minus real, same texts
   same_text      how much the ink length varies when one text is written
@@ -54,6 +68,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))                  
 from hw import brush, dataset, page, panel, prep  # noqa: E402
 from hw.config import MAIN_WRITER  # noqa: E402
 from hw.ink import Ink, contact_sheet  # noqa: E402
+from hw.model import BIAS_MODES  # noqa: E402
 from hw.sampling import Synthesizer, expected_dots  # noqa: E402
 from hw.train import load_corpus_inks  # noqa: E402
 from compare import style_stats  # noqa: E402
@@ -101,6 +116,14 @@ def pieces_of(texts):
     return flat, index
 
 
+# A piece "stops cleanly" when it finished and drew at most this many points
+# after its window reached the sentinel: about one letter at the density the
+# preparation calibrates to (26 points per letter).  First attempts of models
+# that pass the check at 90 % and more draw 9 to 12 points there (median;
+# 90th percentile 17 to 43), the weak cursive b102 32 (90th percentile 145).
+CLEAN_TAIL = 26
+
+
 def to_xh(ink, xh_model):
     """Generated ink in x-heights with the baseline at y = 0 (it starts wherever the first letter starts)."""
     pts = np.column_stack([ink.points[:, :2] / xh_model, ink.points[:, 2]])
@@ -111,6 +134,28 @@ def to_xh(ink, xh_model):
 
 def stroke_heights(ink):
     return [float(np.ptp(ink.points[s, 1])) for s in prep.stroke_slices(ink.points) if s.stop - s.start >= 4]
+
+
+def points_per_letter(ink):
+    return len(ink.points) / max(len(ink.text.replace(" ", "")), 1)
+
+
+def line_height(ink):
+    """Height of a line in its own units: 5 to 95 % of the heights of its points."""
+    y = ink.points[:, 1]
+    return float(np.percentile(y, 95) - np.percentile(y, 5)) if len(y) else float("nan")
+
+
+def stop_stats(inks) -> dict:
+    """How the first attempts ended (hw/sampling.py: Synthesizer._finish meta)."""
+    has = lambda i, reason: any(p.startswith(reason) for p in i.meta["problems"])
+    tails = [i.meta.get("tail_points") for i in inks if i.meta["finished"] and i.meta.get("tail_points") is not None]
+    return {"skipped": float(np.mean([has(i, "skipped") for i in inks])),
+            "unfinished": float(np.mean([not i.meta["finished"] for i in inks])),
+            "points_fault": float(np.mean([has(i, "points/char") for i in inks])),
+            "clean_stop": float(np.mean([bool(i.meta["finished"]) and i.meta.get("tail_points") is not None
+                                         and i.meta["tail_points"] <= CLEAN_TAIL for i in inks])),
+            "tail_points": float(np.median(tails)) if tails else float("nan")}
 
 
 def ink_per_letter(ink):
@@ -195,6 +240,8 @@ def named_real_lines(syn, args, base_stats, token):
                 lines_only=margs.get("lines_only", True),
                 calibration=meta.get("calibration", "letters"), line_size=meta.get("line_size", "blend"),
                 brush_cache=args.brush_cache)
+    if meta.get("resample", "time") != "time":          # the real lines resampled as the model's training lines were
+        opts["resample"] = meta["resample"]
     if source == "model" and train_ids is None and meta.get("held_out_from") is None:
         # trained without named lines: dataset.split held these out and the preparation saw every line
         inks, report = load_corpus_inks(args.cache, base_stats, token, **opts)
@@ -210,6 +257,9 @@ def main(argv=None):
     ap.add_argument("model_dir")
     ap.add_argument("--out", default=None, help="folder for metrics.json and the sheets (default: <model_dir>/eval)")
     ap.add_argument("--bias", type=float, default=0.4, help="the app's default legibility setting")
+    ap.add_argument("--bias-mode", choices=BIAS_MODES, default="both",
+                    help="both = the bias sharpens the mixture weights and narrows the spread (the app); spread = "
+                         "it narrows the spread only (hw/model.py: SynthesisNetwork.sample)")
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--cache", default="data_cache")
     ap.add_argument("--base", default="artifacts/base")
@@ -246,7 +296,9 @@ def main(argv=None):
 
     syn = Synthesizer.load(args.model_dir)
     # tries=None: the app's retries (Synthesizer.write's default policy)
-    write = lambda texts, seed, tries=1: [to_xh(i, xh_model) for i in syn.write(texts, bias=args.bias, seed=seed, tries=tries)]
+    mode = {} if args.bias_mode == "both" else {"bias_mode": args.bias_mode}
+    write = lambda texts, seed, tries=1: [to_xh(i, xh_model)
+                                          for i in syn.write(texts, bias=args.bias, seed=seed, tries=tries, **mode)]
 
     # the writer's real lines: always the lines-only corpus, so that every model is compared with the same lines
     with open(os.path.join(args.base, "stats.json")) as f:
@@ -308,6 +360,9 @@ def main(argv=None):
         for name in ("common", "rare", "prose"):
             m[f"first_try_{name}"] = float(ok[in_group[name]].mean())
         m["drift"] = float(np.mean([drifted(i) for i in first]))
+        m.update(stop_stats(first))
+        m["points_per_letter"] = float(np.median([points_per_letter(i) for i in first]))
+        m["points_per_letter_ratio"] = m["points_per_letter"] / float(np.median([points_per_letter(i) for i in real]))
         shifts = []
         for i in first:
             st = page.straighten(Ink(i.points, text=norm(i.text), kind="line", source="generated"))
@@ -330,6 +385,7 @@ def main(argv=None):
                                          np.median(sum(map(stroke_heights, real), [])))
         m["ink_per_letter_ratio"] = float(np.median([ink_per_letter(i) for i in gen]) /
                                           np.median([ink_per_letter(i) for i in real]))
+        m["height_ratio"] = float(np.median([line_height(i) for i in gen]) / np.median([line_height(i) for i in real]))
         rep = []
         for text in REPEAT:
             lengths = np.log([ink_per_letter(i) for i in write([text] * 8, 400 + seed, tries=None)])
@@ -342,7 +398,7 @@ def main(argv=None):
                       "real_vs_model": [x for pair in zip(real, gen) for x in pair]}
 
     keys = [k for k in per_seed[0] if k != "style"]
-    result = {"model": os.path.abspath(args.model_dir), "bias": args.bias, "seeds": len(seeds),
+    result = {"model": os.path.abspath(args.model_dir), "bias": args.bias, **mode, "seeds": len(seeds),
               "epoch": syn.meta.get("epoch"), "val_real": syn.meta.get("val_real"), "sd_shift": syn.meta.get("spread_fit", syn.meta.get("sd_shift")),
               "pieces": len(flat), "lines_only": syn.meta.get("lines_only"), "real_lines_compared": len(real),
               "real_lines_left_out": real_trained, "writer": args.writer, **chosen}
@@ -350,6 +406,8 @@ def main(argv=None):
         v = np.array([m[k] for m in per_seed])
         result[k] = round(float(v.mean()), 4)
         result[k + "_sd"] = round(float(v.std()), 4)
+        if k == "tail_points" and not np.isfinite(v).all():       # a seed with no finished piece: no median
+            result[k] = result[k + "_sd"] = None
     result["style"], result["style_sd"] = style_summary(per_seed)
     with open(os.path.join(out, "metrics.json"), "w", encoding="utf-8") as f:
         json.dump(result, f, indent=1, ensure_ascii=False)

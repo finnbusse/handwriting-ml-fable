@@ -110,7 +110,7 @@ class Synthesizer:
     # -------------------------------------------------------------- sampling
     def write(self, texts: list[str], bias: float = 0.8, seed: int | None = None,
               max_steps: int | None = None, eos_mode: str = "sample", tries: int | None = None,
-              return_attention: bool = False) -> list[Ink]:
+              return_attention: bool = False, bias_mode: str = "both") -> list[Ink]:
         """Write each text once.  Samples that went wrong (did not finish,
         skipped characters, absurd length, drift) or lack dots on i, j, ä, ö, ü
         are written again and the best attempt is kept: a sound one before a
@@ -118,7 +118,8 @@ class Synthesizer:
         soon as an attempt is perfect.  By default (the app's policy) a piece
         gets up to TRIES attempts, and up to TRIES_FOR_DOTS if its best attempt
         is sound and only lacks dots; `tries` instead caps every piece at that
-        many.  `meta` records how it went.
+        many.  `bias_mode`: see SynthesisNetwork.sample.  `meta` records how it
+        went.
 
         Inks come back in model units with the pen start at (0, 0)."""
         base, most = (TRIES, TRIES_FOR_DOTS) if tries is None else (tries, tries)
@@ -133,7 +134,8 @@ class Synthesizer:
             steps = max_steps or int(60 * int(lens.max()) + 100)
             seqs, infos = self.model.sample(tokens, lens, bias=bias, max_steps=steps, eos_mode=eos_mode,
                                             n_tail=len(SENTINEL), generator=gen,
-                                            return_attention=return_attention)
+                                            return_attention=return_attention,
+                                            **({} if bias_mode == "both" else {"bias_mode": bias_mode}))
             again = []
             for i, text, seq, info in zip(todo, batch, seqs, infos):
                 ink = self._finish(text, seq.numpy(), info)
@@ -204,7 +206,10 @@ class Synthesizer:
             problems.append(f"skipped {skipped}")
         if not 8 <= ppc <= 70:
             problems.append(f"points/char {ppc:.0f}")
-        meta = {"finished": info["finished"], "ok": not problems, "problems": problems}
+        meta = {"finished": info["finished"], "ok": not problems, "problems": problems,
+                # how the piece ended: points drawn after the window reached the sentinel, and how many of the
+                # last ones the cut above removed (scripts/evaluate.py: clean_stop)
+                "tail_points": len(seq) - tail if tail >= 0 else None, "cut_points": len(seq) - len(pts)}
         if where is not None:                              # for judge(): which character each point belongs to
             meta["where"] = where
         return Ink(pts, text=text, kind="line", source="generated", meta=meta)
