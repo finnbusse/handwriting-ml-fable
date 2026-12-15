@@ -178,10 +178,11 @@ DOT_MAX_LENGTH = 0.5     # xh; longer short strokes are the bars of t and f, das
 DOT_MIN_HEIGHT = 1.15    # xh above the baseline: clear of the small letters
 
 
-def dot_slices(ink: Ink) -> list[slice]:
+def dot_slices(ink: Ink, max_length: float = DOT_MAX_LENGTH) -> list[slice]:
     """The strokes of a written line that are dots (ink in xh units): very
     short strokes well above the small letters, that is the dots of i, j, ä, ö
-    and ü.
+    and ü.  `max_length`: the longest stroke that still counts as a dot (a
+    writer's own, hw/dots.py; the default is the fixed rule).
 
     On the writer's own lines their number equals i + j + 2 x umlauts in 83 %
     of the lines, is higher in 16 % (the upper dot of a colon between tall
@@ -192,14 +193,14 @@ def dot_slices(ink: Ink) -> list[slice]:
         seg = ink.points[s, :2]
         length = float(np.hypot(*np.diff(seg, axis=0).T).sum()) if len(seg) > 1 else 0.0
         height = float(np.mean((a * seg[:, 0] + b) - seg[:, 1]))
-        if length < DOT_MAX_LENGTH and height > DOT_MIN_HEIGHT:
+        if length < max_length and height > DOT_MIN_HEIGHT:
             out.append(s)
     return out
 
 
-def dot_strokes(ink: Ink) -> int:
+def dot_strokes(ink: Ink, max_length: float = DOT_MAX_LENGTH) -> int:
     """How many dots a written line has (see dot_slices)."""
-    return len(dot_slices(ink))
+    return len(dot_slices(ink, max_length))
 
 
 DEEP_CHARS = "gjpqyfzßJGYQ,;()[]/§79!?@"  # may reach well below the baseline, depending on the hand

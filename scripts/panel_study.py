@@ -97,7 +97,7 @@ SET_BY_CELL = ("--out", "--init", "--writer", "--panel", "--pool", "--seed", "--
                "--base", "--resume-from", "--held-out-ids", "--limit-ids", "--limit-lines")
 CHOOSES_ON_TEST = ("--patience", "--max-minutes")
 # what an evaluation variant may change: how the model is sampled, nothing about the lines it is compared with
-EVAL_VARIANT_OPTIONS = ("--bias", "--bias-mode")
+EVAL_VARIANT_OPTIONS = ("--bias", "--bias-mode", "--dot-length")
 # the evaluation's numbers a row carries (and an evaluation variant)
 EVAL_KEYS = ("first_try", "first_try_common", "first_try_rare", "first_try_prose", "drift", "word_shift", "dots",
              "dots_capital_umlauts", "final_stop", "delivered_faulty", "delivered_missing_dots", "attempts",

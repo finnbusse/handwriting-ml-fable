@@ -12,6 +12,7 @@ import zlib
 
 import numpy as np
 
+from . import balance as balance_mod
 from . import prep, sources
 from .ink import Ink, to_offsets
 
@@ -563,7 +564,7 @@ class LineComposer:
 
     def __init__(self, words: list[Ink], gap_mean: float = 1.6, gap_sd: float = 0.35,
                  max_points: int = MAX_POINTS, max_chars: int = 34, seed: int = 0,
-                 special_chars: str = "", special_share: float = 0.0):
+                 special_chars: str = "", special_share: float = 0.0, balance: float = 0.0):
         self.words = words
         self.gap_mean, self.gap_sd = gap_mean, gap_sd
         self.max_points, self.max_chars = max_points, max_chars
@@ -575,6 +576,11 @@ class LineComposer:
         # character has to be learned from scratch
         self.special = [w for w in self.letters if any(c in special_chars for c in w.text)]
         self.special_share = special_share if self.special else 0.0
+        # balance > 0: words with characters that are rare in this writer's own words are drawn more often
+        # (hw/balance.py); 0 keeps the even draw
+        self.balance = float(balance)
+        self._p = (balance_mod.word_weights([w.text for w in self.letters], self.balance)
+                   if self.balance > 0 and self.letters else None)
 
     def compose(self, parts: list[Ink], rng=None) -> Ink:
         rng = rng or self.rng
@@ -608,7 +614,10 @@ class LineComposer:
                 # without digit words, r < 0.08 lands in the branch above with an empty `special` (BRUSH's
                 # held-out lines have no digits); every case that drew from a filled pool stays as it was
                 pool = self.letters
-            w = pool[int(rng.integers(len(pool)))]
+            if self._p is not None and pool is self.letters:
+                w = pool[int(rng.choice(len(pool), p=self._p))]
+            else:
+                w = pool[int(rng.integers(len(pool)))]
             if parts and (n_pts + len(w) > self.max_points or n_chars + len(w.text) + 1 > self.max_chars):
                 break
             parts.append(w)

@@ -123,6 +123,7 @@ export class HandwritingModel {
     // the spread, 'spread' narrows the spread only; a model says which one it was calibrated for (hw/calibrate.py)
     this.biasMode = manifest.bias_mode === 'spread' ? 'spread' : 'both';
     this.gapXh = manifest.gap_xh ?? [2.9, 0.8];
+    this.dotMaxLength = manifest.dot_max_length ?? null;   // the writer's own dot length (hw/dots.py); null = the fixed rule
     this.index = new Map();
     let i = 1;
     for (const ch of this.charset) this.index.set(ch, i++);

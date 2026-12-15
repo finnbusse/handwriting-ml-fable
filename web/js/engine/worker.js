@@ -41,7 +41,7 @@ async function write({ id, text, bias = 0.8, seed, tries }) {
     }
     const result = run.finish();
     result.attempt = attempt;
-    judgePiece(result, run.norm, model.xhModel);      // missing dots, drift below the line
+    judgePiece(result, run.norm, model.xhModel, model.dotMaxLength);      // missing dots, drift below the line
     if (best === null || betterAttempt(result, best)) best = result;
     if (!anotherAttempt(best, attempt, tries)) break;   // the best attempt is kept
   }

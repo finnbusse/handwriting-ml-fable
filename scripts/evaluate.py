@@ -164,6 +164,9 @@ def ink_per_letter(ink):
     return float(d.sum()) / max(len(ink.text.replace(" ", "")), 1)
 
 
+DOT_LENGTH = None     # the model's own dot length (meta dot_max_length), set in main; None = the fixed rule
+
+
 def dot_rate(written, texts) -> float:
     """Dots set as a share of what `texts` call for.  The expected dots are
     counted on the texts as written, not as the model's alphabet normalises
@@ -172,7 +175,9 @@ def dot_rate(written, texts) -> float:
     86 for the umlaut texts) would make it look better than any model that
     writes umlauts.  For a model with the full alphabet both counts are the
     same.  A piece gets credit for at most the dots its own text calls for."""
-    return sum(min(count_dots(i, 1.0), expected_dots(i.text)) for i in written) / sum(expected_dots(t) for t in texts)
+    found = (lambda i: count_dots(i, 1.0)) if DOT_LENGTH is None else (lambda i: count_dots(i, 1.0, DOT_LENGTH))
+    return (sum(min(found(i), expected_dots(i.text)) for i in written)
+            / sum(expected_dots(t) for t in texts))
 
 
 def style_summary(per_seed: list[dict]) -> tuple[dict, dict]:
@@ -260,6 +265,9 @@ def main(argv=None):
     ap.add_argument("--bias-mode", choices=BIAS_MODES, default="both",
                     help="both = the bias sharpens the mixture weights and narrows the spread (the app); spread = "
                          "it narrows the spread only (hw/model.py: SynthesisNetwork.sample)")
+    ap.add_argument("--dot-length", type=float, default=None, metavar="XH",
+                    help="check and count dots with this longest dot (x-heights) whatever the model's meta says: "
+                         "scores a model trained without hw.train --dot-rule writer under that writer's own rule")
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--cache", default="data_cache")
     ap.add_argument("--base", default="artifacts/base")
@@ -295,6 +303,11 @@ def main(argv=None):
     os.makedirs(out, exist_ok=True)
 
     syn = Synthesizer.load(args.model_dir)
+    global DOT_LENGTH
+    if args.dot_length is not None:
+        syn.meta["dot_max_length"] = args.dot_length
+    DOT_LENGTH = syn.meta.get("dot_max_length")
+    mode_dots = {} if DOT_LENGTH is None else {"dot_max_length": DOT_LENGTH}
     # tries=None: the app's retries (Synthesizer.write's default policy)
     mode = {} if args.bias_mode == "both" else {"bias_mode": args.bias_mode}
     write = lambda texts, seed, tries=1: [to_xh(i, xh_model)
@@ -398,7 +411,7 @@ def main(argv=None):
                       "real_vs_model": [x for pair in zip(real, gen) for x in pair]}
 
     keys = [k for k in per_seed[0] if k != "style"]
-    result = {"model": os.path.abspath(args.model_dir), "bias": args.bias, **mode, "seeds": len(seeds),
+    result = {"model": os.path.abspath(args.model_dir), "bias": args.bias, **mode, **mode_dots, "seeds": len(seeds),
               "epoch": syn.meta.get("epoch"), "val_real": syn.meta.get("val_real"), "sd_shift": syn.meta.get("spread_fit", syn.meta.get("sd_shift")),
               "pieces": len(flat), "lines_only": syn.meta.get("lines_only"), "real_lines_compared": len(real),
               "real_lines_left_out": real_trained, "writer": args.writer, **chosen}

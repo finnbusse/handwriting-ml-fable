@@ -56,7 +56,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from . import brush, dataset, lora, mix, panel, prep, sources
+from . import brush, dataset, dots, lora, mix, panel, prep, sources
 from .base import ensure_base
 from .config import MAIN_WRITER
 from .charset import BASE_CHARSET, DEFAULT_CHARSET, EXTRA_CHARS, Charset
@@ -115,13 +115,16 @@ class Corpus:
                  max_points: int = dataset.MAX_POINTS, long_points: int = 1250, special_share: float = 0.3,
                  train_all: bool = False, window_chars: tuple[int, int] = WINDOW_CHARS,
                  augment: tuple[float, float] = (1.0, 1.0), dot_weight: float = 1.0,
-                 held_out: set | None = None, val_composed_n: int = 160):
+                 held_out: set | None = None, val_composed_n: int = 160, compose_balance: float = 0.0,
+                 dot_rule: str = "fixed"):
         """`held_out` (ids) replaces dataset.split: those recordings are the
         held-out side, everything else is trained on.  A few-shot run passes
         the split of the full set (dataset.few_shot_lines) and then also
         measures the word gaps on its training lines alone.  `val_composed_n`:
         how many held-out composed lines to make (a mix of many writers needs
-        only a few of each)."""
+        only a few of each).  `dot_rule` "writer": which strokes count as dots
+        (the dot weight) is fitted on the writer's own training lines
+        (hw/dots.py) instead of the fixed length."""
         self.charset, self.mu, self.std = charset, mu, std
         self.window_chars = window_chars
         self.augment, self.dot_weight = augment, dot_weight
@@ -146,9 +149,15 @@ class Corpus:
         self.gap = (gap_mean, gap_sd)
         new_chars = charset.chars[len(BASE_CHARSET):]
         self.composer = dataset.LineComposer(tw, gap_mean, gap_sd, max_points=max_points, seed=seed,
-                                             special_chars=new_chars, special_share=special_share)
+                                             special_chars=new_chars, special_share=special_share,
+                                             balance=compose_balance)
         self.train_real = self._real(tl)
         self.train_lines = tl
+        self.dot_length, self.dot_fit = prep.DOT_MAX_LENGTH, None
+        if dot_rule == "writer":
+            self.dot_length, self.dot_fit = dots.fit(tl)
+        elif dot_rule != "fixed":
+            raise ValueError(f"dot_rule: fixed or writer, not {dot_rule!r}")
         self._line_words = {l.id: self.line_words(l) for l in tl}
         self._pieces_of = collections.defaultdict(list)
         for piece in self.train_real:
@@ -201,7 +210,8 @@ class Corpus:
         the jump back.  Whether to go back for a dot is one decision in
         hundreds of points, and the one the network gets wrong most often."""
         w = np.ones(len(ink.points), dtype=np.float32)
-        for s in prep.dot_slices(ink):
+        for s in (prep.dot_slices(ink) if self.dot_length == prep.DOT_MAX_LENGTH
+                  else prep.dot_slices(ink, self.dot_length)):
             w[s.start:s.stop + 1] = self.dot_weight
         return w
 
@@ -696,6 +706,11 @@ def main(argv=None, hooks=None):
     ap.add_argument("--dot-weight", type=float, default=4.0,
                     help="weight in the loss of the dots of i, j, ä, ö, ü and of the pen jumps to and from them "
                          "(1 = none; 3, 4 and 6 gave the same result within noise)")
+    ap.add_argument("--dot-rule", choices=("fixed", "writer"), default="fixed",
+                    help="which strokes count as dots for --dot-weight and, through the model's meta, for the check "
+                         "of written pieces: fixed = shorter than 0.5 x-heights; writer = the longest dot is fitted "
+                         "on the writer's own training lines (hw/dots.py: a hand that sets its dots as small dashes "
+                         "has half of them missed by the fixed length).  One writer's run only (not a --mix)")
     ap.add_argument("--input-noise", type=float, default=0.01,
                     help="train against drift: random error of the pen position the network sees, in units of the "
                          "offset normalisation (see jittered); 0 = off, 0.02 was no better than 0.01")
@@ -732,6 +747,10 @@ def main(argv=None, hooks=None):
                     help="learning-rate multiplier for the weights that read the newly added characters")
     ap.add_argument("--special-share", type=float, default=0.3,
                     help="share of composed words drawn from words with newly added characters")
+    ap.add_argument("--compose-balance", type=float, default=0.0, metavar="POWER",
+                    help="composed lines: draw words with characters that are rare in the writer's own words more "
+                         "often, weight (1 / count of the rarest character) ** POWER (hw/balance.py); 0 = even draw, "
+                         "try 0.5.  One writer's run only (not a --mix)")
     ap.add_argument("--patience", type=int, default=0,
                     help="stop after this many epochs without a better held-out score (0 = run the whole budget)")
     ap.add_argument("--train-all", action="store_true",
@@ -812,6 +831,8 @@ def main(argv=None, hooks=None):
             ap.error(f"--mix holds out a fixed part of every writer itself; leave out {' '.join(given)}")
         if args.resample != "time":
             ap.error("--resample space is not yet supported with --mix")
+        if args.dot_rule != "fixed":
+            ap.error("--dot-rule writer fits one writer's dots; it does not go with --mix")
         try:
             spec = mix.load(args.mix)
             mix_groups = mix.resolve(spec, args.brush_cache)
@@ -952,7 +973,11 @@ def main(argv=None, hooks=None):
         corpus = Corpus(inks, report, charset, mu, std, seed=args.seed, special_share=args.special_share,
                         train_all=args.train_all, window_chars=tuple(args.window_chars), max_points=args.max_points,
                         augment=tuple(args.augment), dot_weight=args.dot_weight,
-                        held_out=set(held_out) if held_out is not None else None)
+                        held_out=set(held_out) if held_out is not None else None,
+                        compose_balance=args.compose_balance,
+                        **({} if args.dot_rule == "fixed" else {"dot_rule": args.dot_rule}))
+        if args.dot_rule != "fixed":
+            print("dot rule:", json.dumps(corpus.dot_fit), flush=True)
         val_real, val_comp = corpus.validation()
     print("data:", json.dumps({**corpus.counts, "snapshot": report["data_snapshot"], "gap_xh": [round(g, 2) for g in corpus.gap],
                                "xh_model": round(report["xh_model"], 1), "step_xh": round(report["step_xh"], 4),
@@ -968,6 +993,10 @@ def main(argv=None, hooks=None):
             "dot_weight": args.dot_weight, "input_noise": args.input_noise, "calibration": args.calibration,
             "line_size": args.line_size, "max_points": args.max_points,
             **({} if args.resample == "time" else {"resample": args.resample}),
+            **({} if not args.compose_balance else {"compose_balance": args.compose_balance}),
+            # the writer's own dot length: read again by the check of written pieces (hw.sampling: judge)
+            **({} if args.dot_rule == "fixed" else {"dot_rule": args.dot_rule, "dot_max_length": corpus.dot_length,
+                                                    "dot_fit": corpus.dot_fit}),
             # enough to trace a result back: every option, which recordings were there, which lines were held out
             "args": vars(args), "data_snapshot": report["data_snapshot"],
             "held_out_line_ids": sorted(i.id for i in corpus.val_lines)}

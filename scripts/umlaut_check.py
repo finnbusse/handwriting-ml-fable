@@ -29,10 +29,13 @@ TEXTS = [
 ]
 
 
-def dots(ink, xh_model: float) -> int:
+def dots(ink, xh_model: float, max_length: float | None = None) -> int:
+    """Dot strokes of a written piece; `max_length`: the model's own dot length
+    (meta dot_max_length, hw/dots.py), None = the fixed rule."""
     p = ink.points.copy()
     p[:, :2] /= xh_model
-    return prep.dot_strokes(ink.copy(points=p, kind="line"))
+    probe = ink.copy(points=p, kind="line")
+    return prep.dot_strokes(probe) if max_length is None else prep.dot_strokes(probe, max_length)
 
 
 def main():

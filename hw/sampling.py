@@ -166,7 +166,10 @@ class Synthesizer:
         p[:, :2] /= float(self.meta.get("xh_model", 100.0))
         probe = Ink(p, text=norm, kind="line", source="generated")
         want = expected_dots(norm)
-        ink.meta["missing_dots"] = max(want - prep.dot_strokes(probe), 0) if want and len(p) else want
+        # a model trained with the writer's own dot length (hw.train --dot-rule writer) is checked with it
+        found = (prep.dot_strokes(probe, float(self.meta["dot_max_length"])) if "dot_max_length" in self.meta
+                 else prep.dot_strokes(probe)) if want and len(p) else 0
+        ink.meta["missing_dots"] = max(want - found, 0) if want and len(p) else want
         where = ink.meta.pop("where", None)
         if where is not None and len(p):
             depth = page.stray_depth(page.straighten(probe), where)

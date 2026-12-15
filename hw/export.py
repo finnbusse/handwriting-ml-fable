@@ -74,6 +74,8 @@ def export(model_dir: str, out_dir: str, dtype: str = "float16") -> dict:
         "xh_model": meta.get("xh_model"),
         "gap_xh": meta.get("gap_xh"),
         "size_by_bias": meta.get("size_by_bias"),     # measured letter size per legibility setting (hw/page.py)
+        # the writer's own dot length (hw/dots.py), only for a model trained with --dot-rule writer
+        **({"dot_max_length": meta["dot_max_length"]} if "dot_max_length" in meta else {}),
         "sentinel": SENTINEL,
         # a run without held-out lines (--train-all) has no score: NaN is not JSON and the browser would
         # refuse the whole manifest

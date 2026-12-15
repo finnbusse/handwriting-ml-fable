@@ -169,8 +169,10 @@ export const DOT_MAX_LENGTH = 0.5;    // xh; longer short strokes are the bars o
 export const DOT_MIN_HEIGHT = 1.15;   // xh above the baseline: clear of the small letters
 
 /** How many dots a written piece has (hw/prep.py: dot_strokes): very short
- *  strokes well above the small letters.  `p` in xh units. */
-export function countDots(p) {
+ *  strokes well above the small letters.  `p` in xh units.  `maxLength`: how
+ *  long a dot may be; a model trained with --dot-rule writer brings its own
+ *  (model.json dot_max_length, hw/dots.py). */
+export function countDots(p, maxLength = DOT_MAX_LENGTH) {
   const { a, b } = baseline(p);
   let n = 0;
   for (const [s, e] of strokeRanges(p)) {
@@ -179,7 +181,7 @@ export function countDots(p) {
       if (i > s) length += Math.hypot(X(p, i) - X(p, i - 1), Y(p, i) - Y(p, i - 1));
       height += (a * X(p, i) + b) - Y(p, i);
     }
-    if (length < DOT_MAX_LENGTH && height / (e - s) > DOT_MIN_HEIGHT) n++;
+    if (length < maxLength && height / (e - s) > DOT_MIN_HEIGHT) n++;
   }
   return n;
 }
@@ -298,11 +300,12 @@ export function strayDepth(piece, where) {
 /** The checks of a written piece that need its baseline (hw/sampling.py:
  *  Synthesizer.judge): sets result.missingDots, and marks a piece whose pen slid
  *  below the line as faulty.  `result` as Run.finish() returns it (model units),
- *  `norm` its normalized text. */
-export function judgePiece(result, norm, xhModel) {
+ *  `norm` its normalized text.  `dotMaxLength`: the model's own dot length
+ *  (model.dotMaxLength), null or undefined = the fixed rule. */
+export function judgePiece(result, norm, xhModel, dotMaxLength) {
   const ink = { ...toXh(result, xhModel), text: norm };
   const want = expectedDots(norm);
-  result.missingDots = want && result.count ? Math.max(want - countDots(ink.points), 0) : want;
+  result.missingDots = want && result.count ? Math.max(want - countDots(ink.points, dotMaxLength ?? DOT_MAX_LENGTH), 0) : want;
   if (result.where && result.count) {
     result.strayDepth = strayDepth(straighten(ink), result.where);
     if (result.strayDepth > MAX_PLAIN_DEPTH) {
