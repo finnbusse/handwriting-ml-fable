@@ -1,0 +1,1067 @@
+{
+ "study": "g3",
+ "panel": "data/panels/brush12.json",
+ "cells": [
+  {
+   "writer": "b102",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b102-pre-none-n50-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-pre-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-pre-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b102-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-mixb-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b64",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b64-pre-none-n50-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-pre-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-pre-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b64-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-mixb-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b12",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b12-pre-none-n50-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b12-pre-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b12-pre-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b12-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b12-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b12",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b12-mixb-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b113",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b113-pre-none-n50-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b113-pre-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b113-pre-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b113-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b113-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b113",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b113-mixb-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b119",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b119-pre-none-n50-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b119-pre-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b119-pre-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b119-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b119-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b119",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b119-mixb-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b1",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b1-pre-none-n50-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b1-pre-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b1-pre-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "none",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "name": "b1-mixb-none-n50-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b1-mixb-lora16-lr0.002-n50-s0"
+  },
+  {
+   "writer": "b1",
+   "base": "hf:experiments/mixb/best",
+   "base_tag": "mixb",
+   "method": "lora",
+   "pool": 50,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b1-mixb-lora16-lr0.002-n50-s0-space"
+  },
+  {
+   "writer": "b102",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-pre-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b102",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-pre-lora16-lr0.002-n100-s0-space"
+  },
+  {
+   "writer": "b64",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-pre-lora16-lr0.002-n100-s0"
+  },
+  {
+   "writer": "b64",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 100,
+   "seed": 0,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "600",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-pre-lora16-lr0.002-n100-s0-space"
+  },
+  {
+   "writer": "b102",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 1,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-pre-lora16-lr0.002-n50-s1"
+  },
+  {
+   "writer": "b102",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 1,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b102-pre-lora16-lr0.002-n50-s1-space"
+  },
+  {
+   "writer": "b64",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 1,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300"
+   ],
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-pre-lora16-lr0.002-n50-s1"
+  },
+  {
+   "writer": "b64",
+   "base": "artifacts/base",
+   "base_tag": "pre",
+   "method": "lora",
+   "pool": 50,
+   "seed": 1,
+   "train_args": [
+    "--epochs",
+    "6",
+    "--epoch-items",
+    "300",
+    "--resample",
+    "space"
+   ],
+   "tag": "space",
+   "eval_variants": {
+    "spread": [
+     "--bias-mode",
+     "spread"
+    ]
+   },
+   "rank": 16,
+   "lr": 0.002,
+   "name": "b64-pre-lora16-lr0.002-n50-s1-space"
+  }
+ ],
+ "shards": [
+  [
+   "b102-pre-lora16-lr0.002-n100-s0",
+   "b113-pre-lora16-lr0.002-n50-s0",
+   "b64-mixb-lora16-lr0.002-n50-s0",
+   "b12-mixb-none-n50-s0"
+  ],
+  [
+   "b102-pre-lora16-lr0.002-n100-s0-space",
+   "b113-pre-lora16-lr0.002-n50-s0-space",
+   "b64-mixb-lora16-lr0.002-n50-s0-space",
+   "b12-pre-none-n50-s0"
+  ],
+  [
+   "b64-pre-lora16-lr0.002-n100-s0",
+   "b119-mixb-lora16-lr0.002-n50-s0",
+   "b64-pre-lora16-lr0.002-n50-s0",
+   "b64-mixb-none-n50-s0"
+  ],
+  [
+   "b64-pre-lora16-lr0.002-n100-s0-space",
+   "b119-mixb-lora16-lr0.002-n50-s0-space",
+   "b64-pre-lora16-lr0.002-n50-s0-space",
+   "b64-pre-none-n50-s0"
+  ],
+  [
+   "b1-mixb-lora16-lr0.002-n50-s0",
+   "b102-pre-lora16-lr0.002-n50-s0",
+   "b119-pre-lora16-lr0.002-n50-s0",
+   "b64-pre-lora16-lr0.002-n50-s1"
+  ],
+  [
+   "b1-mixb-lora16-lr0.002-n50-s0-space",
+   "b102-pre-lora16-lr0.002-n50-s0-space",
+   "b119-pre-lora16-lr0.002-n50-s0-space",
+   "b64-pre-lora16-lr0.002-n50-s1-space"
+  ],
+  [
+   "b1-pre-lora16-lr0.002-n50-s0",
+   "b102-pre-lora16-lr0.002-n50-s1",
+   "b12-mixb-lora16-lr0.002-n50-s0",
+   "b1-mixb-none-n50-s0",
+   "b113-mixb-none-n50-s0"
+  ],
+  [
+   "b1-pre-lora16-lr0.002-n50-s0-space",
+   "b102-pre-lora16-lr0.002-n50-s1-space",
+   "b12-mixb-lora16-lr0.002-n50-s0-space",
+   "b1-pre-none-n50-s0",
+   "b113-pre-none-n50-s0"
+  ],
+  [
+   "b102-mixb-lora16-lr0.002-n50-s0",
+   "b113-mixb-lora16-lr0.002-n50-s0",
+   "b12-pre-lora16-lr0.002-n50-s0",
+   "b102-mixb-none-n50-s0",
+   "b119-mixb-none-n50-s0"
+  ],
+  [
+   "b102-mixb-lora16-lr0.002-n50-s0-space",
+   "b113-mixb-lora16-lr0.002-n50-s0-space",
+   "b12-pre-lora16-lr0.002-n50-s0-space",
+   "b102-pre-none-n50-s0",
+   "b119-pre-none-n50-s0"
+  ]
+ ],
+ "shard_minutes": [
+  54.2,
+  54.2,
+  54.2,
+  54.2,
+  54.2,
+  54.2,
+  51.2,
+  51.2,
+  51.2,
+  51.2
+ ],
+ "cost_model": {
+  "epoch_960_min": 4.4,
+  "eval_seed_min": 1.2,
+  "cell_fixed_min": 0.5,
+  "eval_seeds": 2,
+  "note": "2 threads of the development machine (docs/SPEC.md 3.4); a runner was not measured"
+ }
+}

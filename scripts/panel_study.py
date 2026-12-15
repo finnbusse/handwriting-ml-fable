@@ -12,6 +12,12 @@ writer's pool trained on) and one seed:
            with the token from HF_TOKEN / HUGGINGFACE_ACCESS_TOKEN
   method   none (no training: the base as it is), full, lora (rank), bias
   lr       optional: --lr lr --lr-final lr/10 (and "-lr<lr>" in the name)
+  tag      optional: a name for a variant of the same writer, base, method
+           and N (e.g. its train_args), appended to the cell's name
+  eval_variants
+           optional {name: [scripts/evaluate.py options]}: the model is
+           evaluated once more per entry (only --bias and --bias-mode), and
+           the numbers go into the row under "variants" (no sheets)
   tune     optional K: a tuning cell.  It trains with --tune K (the last K
            pool lines are held out instead of the panel's test lines) and
            reports only the likelihood of those K lines: for choosing the
@@ -64,6 +70,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -89,6 +96,14 @@ ALLOWED = {"metrics.json", "history.json", "adapter.pt"} | {f"sheets/{s}.png" fo
 SET_BY_CELL = ("--out", "--init", "--writer", "--panel", "--pool", "--seed", "--tune", "--brush-cache", "--cache",
                "--base", "--resume-from", "--held-out-ids", "--limit-ids", "--limit-lines")
 CHOOSES_ON_TEST = ("--patience", "--max-minutes")
+# what an evaluation variant may change: how the model is sampled, nothing about the lines it is compared with
+EVAL_VARIANT_OPTIONS = ("--bias", "--bias-mode")
+# the evaluation's numbers a row carries (and an evaluation variant)
+EVAL_KEYS = ("first_try", "first_try_common", "first_try_rare", "first_try_prose", "drift", "word_shift", "dots",
+             "dots_capital_umlauts", "final_stop", "delivered_faulty", "delivered_missing_dots", "attempts",
+             "stroke_height_ratio", "ink_per_letter_ratio", "same_text_spread",
+             "skipped", "unfinished", "points_fault", "clean_stop", "tail_points", "points_per_letter",
+             "points_per_letter_ratio", "height_ratio")
 # Cost model for planning shards (minutes; measured on 2 threads of the development machine, docs/SPEC.md 3.4)
 EPOCH_960_MIN = 4.4          # one epoch of 960 items of a BRUSH writer, adapter or full
 EVAL_SEED_MIN = 1.2          # scripts/evaluate.py per seed (1.0-1.3 measured)
@@ -126,7 +141,7 @@ def cell_name(cell: dict) -> str:
     if cell.get("lr") is not None:
         m += f"-lr{float(cell['lr']):g}"
     name = f"{cell['writer']}-{cell.get('base_tag') or base_tag(cell['base'])}-{m}-n{cell['pool']}-s{cell.get('seed', 0)}"
-    return name + (f"-t{int(cell['tune'])}" if cell.get("tune") else "")
+    return name + (f"-t{int(cell['tune'])}" if cell.get("tune") else "") + (f"-{cell['tag']}" if cell.get("tag") else "")
 
 
 def check_cell(cell: dict, panel_path: str) -> dict:
@@ -153,6 +168,25 @@ def check_cell(cell: dict, panel_path: str) -> dict:
         raise ValueError(f"cell {cell}: give the learning rate either as lr or in train_args")
     if c.get("tune") and c["method"] == "none":
         raise ValueError(f"cell {cell}: a tuning cell trains (method none has nothing to tune)")
+    if c.get("tag") is not None and not (isinstance(c["tag"], str) and c["tag"]
+                                         and all(ch.isalnum() or ch in "-_." for ch in c["tag"])):
+        raise ValueError(f"cell {cell}: tag is a name of letters, digits, '-', '_' or '.'")
+    variants = c.get("eval_variants") or {}
+    if not isinstance(variants, dict):
+        raise ValueError(f"cell {cell}: eval_variants is {{name: [evaluate.py options]}}")
+    for vname, vargs in variants.items():
+        if not (vname and all(ch.isalnum() or ch in "-_" for ch in vname)):
+            raise ValueError(f"cell {cell}: eval variant name {vname!r}: letters, digits, '-' or '_'")
+        if isinstance(vargs, str):
+            variants[vname] = vargs = shlex.split(vargs)
+        opts = [a.split("=", 1)[0] for a in vargs if a.startswith("--")]
+        if not opts or set(opts) - set(EVAL_VARIANT_OPTIONS):
+            raise ValueError(f"cell {cell}: eval variant {vname}: only {', '.join(EVAL_VARIANT_OPTIONS)} "
+                             f"(how the model is sampled), not {vargs}")
+    if variants:
+        c["eval_variants"] = variants
+    if c.get("tune") and variants:
+        raise ValueError(f"cell {cell}: a tuning cell is not evaluated, it has no eval_variants")
     panel.lines(panel_path, c["writer"], int(c["pool"]), int(c.get("tune") or 0))   # on the panel, N fits its pool
     c.setdefault("name", cell_name(c))
     return c
@@ -160,7 +194,7 @@ def check_cell(cell: dict, panel_path: str) -> dict:
 
 def cell_cost(cell: dict, seeds: int = 1) -> float:
     """Estimated minutes of a cell (EPOCH_960_MIN etc.), for balancing shards."""
-    minutes = CELL_FIXED_MIN + (0 if cell.get("tune") else EVAL_SEED_MIN * seeds)
+    minutes = CELL_FIXED_MIN + (0 if cell.get("tune") else EVAL_SEED_MIN * seeds * (1 + len(cell.get("eval_variants") or {})))
     if cell["method"] != "none":
         args = cell.get("train_args") or []
         get = lambda opt, default: float(args[args.index(opt) + 1]) if opt in args else default
@@ -210,6 +244,13 @@ def plan(argv):
     ap.add_argument("--tune", type=int, default=0, metavar="K",
                     help="tuning cells: hold out the last K pool lines instead of the test lines (hw.train --tune); "
                          "no evaluation, no test score")
+    ap.add_argument("--variant", nargs="+", default=None, metavar="TAG=ARGS",
+                    help="cells of every trained method once per variant: TAG goes into the cell's name (empty: no "
+                         "tag), ARGS are extra hw.train options, e.g. '=' 'space=--resample space'.  An untrained "
+                         "cell (none) is made once, with the untagged variant")
+    ap.add_argument("--eval-variant", nargs="+", default=[], metavar="NAME=ARGS",
+                    help="evaluate every cell once more per entry with these scripts/evaluate.py options (only "
+                         "--bias, --bias-mode), e.g. 'spread=--bias-mode spread'; reported under the row's variants")
     ap.add_argument("--eval-seeds", type=int, default=2, help="for the cost estimate only (run --seeds)")
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--out", required=True)
@@ -228,6 +269,22 @@ def plan(argv):
         extra[k] = shlex.split(v)
     if a.shards < 1:
         ap.error("--shards must be at least 1")
+    variants = []
+    for v in a.variant or ["="]:
+        if "=" not in v:
+            ap.error(f"--variant: {v!r} is not TAG=ARGS")
+        tag, args = v.split("=", 1)
+        variants.append((tag, shlex.split(args)))
+    if len({t for t, _ in variants}) != len(variants):
+        ap.error("--variant: two variants have the same tag")
+    if not any(t == "" for t, _ in variants) and any(m.partition("@")[0] == "none" for m in a.methods):
+        ap.error("--variant: method none needs the untagged variant ('=')")
+    eval_variants = {}
+    for v in a.eval_variant:
+        if "=" not in v:
+            ap.error(f"--eval-variant: {v!r} is not NAME=ARGS")
+        name, args = v.split("=", 1)
+        eval_variants[name] = shlex.split(args)
     if a.lines_budget is not None:
         given = {t.split("=", 1)[0] for t in shlex.split(a.train_args) + sum(extra.values(), [])}
         if given & {"--epochs", "--epoch-items"}:
@@ -244,7 +301,9 @@ def plan(argv):
                     ap.error(f"--methods: unknown {token!r}")
                 if method == "none" and a.tune:
                     continue                               # a tuning cell trains
-                for n in a.pool:
+                for n, (vtag, vargs) in itertools.product(a.pool, variants):
+                    if method == "none" and vtag:
+                        continue                           # a variant of the training: none has one cell
                     for s in a.seeds:
                         if method == "none" and s != a.seeds[0]:
                             continue                       # an untrained base gives the same model for every seed
@@ -254,7 +313,11 @@ def plan(argv):
                                       str(max(12, round(a.lines_budget * n / a.budget_epochs)))]
                         c = {"writer": w, "base": path, "base_tag": tag, "method": method, "pool": n, "seed": s,
                              "train_args": [] if method == "none" else
-                             shlex.split(a.train_args) + budget + extra.get(m, extra.get(method, []))}
+                             shlex.split(a.train_args) + budget + extra.get(m, extra.get(method, [])) + vargs}
+                        if vtag:
+                            c["tag"] = vtag
+                        if eval_variants and not a.tune:
+                            c["eval_variants"] = {k: list(v) for k, v in eval_variants.items()}
                         if rank:
                             c["rank"] = rank
                         if lr:
@@ -328,9 +391,16 @@ def score_one(model_dir: str, writer: str, fit: list[str], held: list[str], a, b
     from hw import train
     from hw.charset import DEFAULT_CHARSET, Charset
 
+    resample = "time"
+    if os.path.exists(os.path.join(model_dir, "meta.json")):
+        with open(os.path.join(model_dir, "meta.json"), encoding="utf-8") as f:
+            resample = json.load(f).get("resample", "time")
+    # a model trained on lines resampled along the path (hw.train --resample space) is scored on lines prepared
+    # that way: its likelihood is then over other points and does not compare with that of the other models
+    rs = {} if resample == "time" else {"resample": resample}
     inks, report = train.load_corpus_inks(a.cache, base_stats, None, fetch=False, writer=writer,
                                           legacy=False, lines_only=True, calibration="letters", line_size="blend",
-                                          limit_ids=fit, held_out_ids=held, brush_cache=a.brush_cache)
+                                          limit_ids=fit, held_out_ids=held, brush_cache=a.brush_cache, **rs)
     charset = Charset(DEFAULT_CHARSET)
     model, meta = train.build_model(model_dir, charset)
     out = train.score_held_out(model, inks, report, set(held), charset, meta["mu"], meta["std"])
@@ -376,9 +446,7 @@ def check_upload(folder: str):
 
 
 def summary_row(cell, study, a, score, metrics, history, meta, cell_dir, minutes) -> dict:
-    keys = ("first_try", "first_try_common", "first_try_rare", "first_try_prose", "drift", "word_shift", "dots",
-            "dots_capital_umlauts", "final_stop", "delivered_faulty", "delivered_missing_dots", "attempts",
-            "stroke_height_ratio", "ink_per_letter_ratio", "same_text_spread")
+    keys = EVAL_KEYS
     last = history[-1] if history else {}
     adapter = (meta or {}).get("adapter")
     fixed = score.get("fixed") or {}
@@ -387,6 +455,7 @@ def summary_row(cell, study, a, score, metrics, history, meta, cell_dir, minutes
            "base_tag": cell.get("base_tag") or base_tag(cell["base"]), "method": cell["method"],
            "rank": cell.get("rank"), "lr": cell.get("lr"), "tune": cell.get("tune") or 0,
            "pool": int(cell["pool"]), "seed": cell["seed"], "train_args": cell["train_args"],
+           **({"tag": cell["tag"]} if cell.get("tag") else {}),
            # a tuning cell is scored on the last pool lines (tune_*), never on the test lines
            "heldout_nll": None if cell.get("tune") else score["nll"],
            "heldout_nll_spread": None if cell.get("tune") else score["nll_spread"],
@@ -475,6 +544,17 @@ def run_cell(cell, study, a, base_stats, repo_of, remote) -> dict | None:
                            check=True, env=env, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
         with open(os.path.join(work, "eval", "metrics.json"), encoding="utf-8") as f:
             metrics = json.load(f)
+    variants = {}
+    for vname, vargs in (cell.get("eval_variants") or {}).items():
+        vout = os.path.join(work, f"eval-{vname}")             # in the working folder: its sheets never leave it
+        with open(os.path.join(work, f"eval-{vname}.log"), "w") as log:
+            subprocess.run([sys.executable, "scripts/evaluate.py", model_dir, "--out", vout, "--seeds", str(a.seeds),
+                            "--threads", str(a.threads), "--no-real-sheet"] + data + list(vargs),
+                           check=True, env=env, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        with open(os.path.join(vout, "metrics.json"), encoding="utf-8") as f:
+            vm = json.load(f)
+        variants[vname] = dict({k: vm.get(k) for k in ("bias", "bias_mode") + EVAL_KEYS},
+                               args=list(vargs), style_diff=vm.get("style"))
     t2 = time.time()
     score = held_out_score(model_dir, cell, a, base_stats)
     t3 = time.time()
@@ -497,6 +577,8 @@ def run_cell(cell, study, a, base_stats, repo_of, remote) -> dict | None:
     minutes = {"train": round((t1 - t0) / 60, 2), "evaluate": round((t2 - t1) / 60, 2),
                "heldout": round((t3 - t2) / 60, 2), "total": round((t3 - t0) / 60, 2)}
     row = summary_row(cell, study, a, score, metrics, history, meta, cell_dir, minutes)
+    if variants:
+        row["variants"] = variants
     metrics.pop("model", None)                  # a local path
     check_upload(cell_dir)
     # the local record first: a cell whose upload fails is uploaded on the next run (see above)

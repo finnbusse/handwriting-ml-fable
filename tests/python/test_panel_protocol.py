@@ -512,3 +512,96 @@ def test_experiment_trains_from_the_fetched_init_and_records_the_given_name(tmp_
     assert train[train.index("--init") + 1] == got and train[-2:] == ["--epochs", "1"]
     # the record names the stored model, not a folder of this machine
     assert json.load(open(tmp_path / "runs" / "t1" / "args.json"))["train_args"] == given
+
+
+# ------------------------------------------------------------ variants of a cell (g3)
+def test_a_tag_and_eval_variants_are_checked():
+    import panel_study
+    pnl = os.path.join(ROOT, "data", "panels", "brush12.json")
+    ok = {"writer": "b12", "base": "x", "method": "lora", "rank": 16, "pool": 50}
+    c = panel_study.check_cell(dict(ok, tag="space", train_args=["--resample", "space"],
+                                    eval_variants={"spread": "--bias-mode spread"}), pnl)
+    assert c["name"] == "b12-x-lora16-n50-s0-space"
+    assert c["eval_variants"] == {"spread": ["--bias-mode", "spread"]}
+    assert panel_study.check_cell(ok, pnl)["name"] == "b12-x-lora16-n50-s0" and "eval_variants" not in \
+        panel_study.check_cell(ok, pnl)
+    for bad in ({"tag": "a b"}, {"tag": ""}, {"eval_variants": {"x": ["--pool", "20"]}},
+                {"eval_variants": {"x": ["--panel", "p", "--bias", "0"]}}, {"eval_variants": {"a b": ["--bias", "0"]}},
+                {"eval_variants": {"x": []}}, {"eval_variants": ["--bias", "0"]},
+                {"tune": 10, "eval_variants": {"x": ["--bias", "0"]}}):
+        with pytest.raises(ValueError):
+            panel_study.check_cell(dict(ok, **bad), pnl)
+    # an evaluation variant costs one more evaluation per seed
+    assert panel_study.cell_cost(c, 2) - panel_study.cell_cost(dict(c, eval_variants={}), 2) == \
+        pytest.approx(2 * panel_study.EVAL_SEED_MIN)
+
+
+def test_plan_variants_leave_a_plan_without_them_as_it_was(tmp_path):
+    import panel_study
+    common = ["--study", "v", "--writers", "b102", "b1", "--bases", "pre=artifacts/base", "--methods", "none",
+              "lora16@2e-3", "--pool", "50", "--lines-budget", "36", "--shards", "2"]
+    plain, same, both = tmp_path / "a.json", tmp_path / "b.json", tmp_path / "c.json"
+    panel_study.plan(common + ["--out", str(plain)])
+    panel_study.plan(common + ["--variant", "=", "--out", str(same)])
+    assert plain.read_text() == same.read_text()
+    panel_study.plan(common + ["--variant", "=", "space=--resample space", "--eval-variant",
+                               "spread=--bias-mode spread", "--out", str(both)])
+    cells = {c["name"]: c for c in json.loads(both.read_text())["cells"]}
+    assert sorted(cells) == sorted(["b102-pre-none-n50-s0", "b102-pre-lora16-lr0.002-n50-s0",
+                                    "b102-pre-lora16-lr0.002-n50-s0-space", "b1-pre-none-n50-s0",
+                                    "b1-pre-lora16-lr0.002-n50-s0", "b1-pre-lora16-lr0.002-n50-s0-space"])
+    sp = cells["b102-pre-lora16-lr0.002-n50-s0-space"]
+    assert sp["train_args"] == ["--epochs", "6", "--epoch-items", "300", "--resample", "space"] and sp["tag"] == "space"
+    assert cells["b102-pre-lora16-lr0.002-n50-s0"]["train_args"] == ["--epochs", "6", "--epoch-items", "300"]
+    assert all(c["eval_variants"] == {"spread": ["--bias-mode", "spread"]} for c in cells.values())
+    with pytest.raises(SystemExit):           # none has no tagged variant: it needs the untagged one
+        panel_study.plan(common + ["--variant", "space=--resample space", "--out", str(both)])
+    with pytest.raises(SystemExit):
+        panel_study.plan(common + ["--eval-variant", "x=--pool 20", "--out", str(both)])
+
+
+def test_a_cell_runs_its_eval_variants_and_reports_them(tmp_path, monkeypatch):
+    panel_study, argv, base = fake_cell_run(tmp_path, monkeypatch)
+    calls = []
+    inner = panel_study.subprocess.run
+
+    def run(argv, **k):
+        if argv[0] != "git":
+            calls.append(list(argv))
+        out = inner(argv, **k)
+        if "scripts/evaluate.py" in argv and "--bias-mode" in argv:
+            json.dump({"first_try": 0.9, "bias_mode": "spread", "clean_stop": 0.8},
+                      open(os.path.join(argv[argv.index("--out") + 1], "metrics.json"), "w"))
+        return out
+    monkeypatch.setattr(panel_study.subprocess, "run", run)
+    cells = tmp_path / "cells.json"
+    cells.write_text(json.dumps([{"writer": "b12", "base": str(base), "base_tag": "b0", "method": "full", "pool": 20,
+                                  "tag": "sp", "train_args": ["--resample", "space"],
+                                  "eval_variants": {"spread": ["--bias-mode", "spread"]}}]))
+    argv[argv.index("--cells") + 1] = str(cells)
+    assert panel_study.main(argv) == 0
+    train = [c for c in calls if "hw.train" in c]
+    evals = [c for c in calls if "scripts/evaluate.py" in c]
+    assert len(train) == 1 and train[0][-2:] == ["--resample", "space"]
+    assert len(evals) == 2 and "--bias-mode" not in evals[0] and evals[1][-2:] == ["--bias-mode", "spread"]
+    row = json.loads((tmp_path / "out" / "t" / "b12-b0-full-n20-s0-sp" / "metrics.json").read_text())
+    assert row["first_try"] == 0.7 and row["tag"] == "sp"
+    assert row["variants"]["spread"]["first_try"] == 0.9 and row["variants"]["spread"]["clean_stop"] == 0.8
+    assert row["variants"]["spread"]["args"] == ["--bias-mode", "spread"]
+    # the variant's sheets stay in the working folder, which is deleted: the cell folder holds only ALLOWED files
+    panel_study.check_upload(str(tmp_path / "out" / "t" / "b12-b0-full-n20-s0-sp"))
+
+
+def test_stop_and_size_numbers_of_the_evaluation():
+    import evaluate
+    def piece(finished, tail, problems=(), n=40, text="abcd"):
+        return Ink(np.zeros((n, 3), np.float32), text=text, meta={"finished": finished, "tail_points": tail,
+                                                                 "problems": list(problems), "ok": not problems})
+    inks = [piece(True, 5), piece(True, evaluate.CLEAN_TAIL + 1), piece(False, None, ["unfinished"]),
+            piece(True, None, ["skipped 2", "points/char 90"])]
+    s = evaluate.stop_stats(inks)
+    assert s["clean_stop"] == 0.25 and s["unfinished"] == 0.25 and s["skipped"] == 0.25 and s["points_fault"] == 0.25
+    assert s["tail_points"] == pytest.approx((5 + evaluate.CLEAN_TAIL + 1) / 2)
+    assert evaluate.points_per_letter(piece(True, 0, n=40, text="ab cd")) == 10.0
+    tall = Ink(np.column_stack([np.zeros(101), np.linspace(0, 2, 101), np.zeros(101)]).astype(np.float32), text="a")
+    assert evaluate.line_height(tall) == pytest.approx(1.8)
